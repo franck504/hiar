@@ -78,3 +78,47 @@ def test_watchdog_stops_forward_when_obstacle_state_is_stale():
         RobotSupervisor.obstacle_watchdog_callback(node)
 
     node.send_stop.assert_called_once_with()
+
+
+def test_goto_allowed_with_fresh_obstacle_in_dead_end_and_rejected_when_stale():
+    node = make_node()
+    node.obstacle_state = "OBSTACLE"
+    node.last_obstacle_time = 100.0
+
+    with patch("time.monotonic", return_value=100.1):
+        RobotSupervisor.command_callback(node, make_message("GOTO,RADIOLOGY"))
+
+    node.send_motor_command.assert_called_once_with("GOTO,RADIOLOGY")
+    assert node.current_command == "GOTO,RADIOLOGY"
+
+    # When obstacle state becomes stale, GOTO must be stopped
+    node.send_stop.reset_mock()
+    node.send_motor_command.reset_mock()
+    with patch("time.monotonic", return_value=100.7):
+        RobotSupervisor.command_callback(node, make_message("GOTO,PHARMACY"))
+
+    node.send_stop.assert_called_once_with()
+    node.send_motor_command.assert_not_called()
+
+
+def test_navstop_where_and_setpos_bypass_stale_sensor_lockout():
+    node = make_node()
+    node.obstacle_state = "UNKNOWN"
+    node.last_obstacle_time = None
+
+    for cmd in ("NAVSTOP", "WHERE", "SETPOS,RECEPTION"):
+        node.send_motor_command.reset_mock()
+        RobotSupervisor.command_callback(node, make_message(cmd))
+        node.send_motor_command.assert_called_once_with(cmd)
+
+
+def test_watchdog_stops_corridor_goto_when_obstacle_state_is_stale():
+    node = make_node()
+    node.current_command = "GOTO,PHARMACY"
+    node.last_obstacle_time = 100.0
+
+    with patch("time.monotonic", return_value=100.6):
+        RobotSupervisor.obstacle_watchdog_callback(node)
+
+    node.send_stop.assert_called_once_with()
+

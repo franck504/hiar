@@ -40,6 +40,11 @@
           "icon": "",
           "available": true
         },
+        "RADIOLOGY": {
+          "label": "Radiologie",
+          "icon": "",
+          "available": true
+        },
         "RECEPTION": {
           "label": "Accueil / Réception",
           "icon": "",

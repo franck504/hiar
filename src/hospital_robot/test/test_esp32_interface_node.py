@@ -153,3 +153,83 @@ def test_try_connect_serial_does_not_send_auth_challenge_when_auth_not_required(
     node._send_health_probe.assert_called_once()
 
 
+def test_normalize_esp32_corridor_commands_and_fr_aliases():
+    from hospital_robot.esp32_interface_node import normalize_esp32_command
+
+    assert normalize_esp32_command("GOTO,PHARMACY") == "GOTO,PHARMACY"
+    assert normalize_esp32_command("goto,radiologie") == "GOTO,RADIOLOGY"
+    assert normalize_esp32_command("GOTO,ACCUEIL") == "GOTO,RECEPTION"
+    assert normalize_esp32_command("SETPOS,LABORATOIRE") == "SETPOS,LABORATORY"
+    assert normalize_esp32_command("NAVSTOP") == "NAVSTOP"
+    assert normalize_esp32_command("WHERE") == "WHERE"
+    assert normalize_esp32_command("GOTO,UNKNOWN") is None
+
+
+def test_command_callback_forwards_goto_and_navstop_without_steering_inversion():
+    node = make_esp32_node(invert_steering=True)
+    node.require_auth = False
+    node.authenticated = True
+
+    ESP32Interface.command_callback(node, make_command_msg("GOTO,RADIOLOGIE"))
+    node.serial_connection.write.assert_called_with(b"GOTO,RADIOLOGY\n")
+
+    ESP32Interface.command_callback(node, make_command_msg("SETPOS,RECEPTION"))
+    node.serial_connection.write.assert_called_with(b"SETPOS,RECEPTION\n")
+
+    ESP32Interface.command_callback(node, make_command_msg("NAVSTOP"))
+    node.serial_connection.write.assert_called_with(b"NAVSTOP\n")
+
+    ESP32Interface.command_callback(node, make_command_msg("WHERE"))
+    node.serial_connection.write.assert_called_with(b"WHERE\n")
+
+
+def test_read_serial_tracks_place_arrived_nav_and_health_navigation():
+    node = make_esp32_node(invert_steering=False)
+    node.require_auth = False
+    node.authenticated = True
+    node.port = "/dev/ttyUSB0"
+    node.fw_diag_mode = "legacy"
+    node.current_place = None
+    node.nav_state = "IDLE"
+    node.last_rx_at = None
+    node.us_reported_ok = None
+    node.last_dist_cm = None
+    node.last_dist_at = None
+    node.us_left_reported_ok = None
+    node.last_dist_left_cm = None
+    node.last_dist_left_at = None
+    node.us_right_reported_ok = None
+    node.last_dist_right_cm = None
+    node.last_dist_right_at = None
+    node.ds18b20_ready = None
+    node.max30102_ready = None
+    node.motors_ready = None
+    node.motor_mode = "IDLE"
+    node.sensor_data = {}
+    node.serial_connection.is_open = True
+    node.serial_connection.in_waiting = 1
+    node.status_publisher = MagicMock()
+    node.publish_diagnostics = MagicMock()
+    node._send_health_probe = MagicMock()
+    node.serial_connection.readline.side_effect = [
+        b"PLACE,LABORATORY\n",
+        b"NAV,CORRIDOR\n",
+        b"HEALTH,us=ready,us_d=120,usl=ready,usl_d=55,usr=ready,usr_d=56,place=PHARMACY,nav=CORRIDOR\n",
+        b"ARRIVED,RADIOLOGY\n",
+        b"",
+    ]
+
+    ESP32Interface.read_serial(node)
+
+    assert node.current_place == "RADIOLOGY"
+    assert node.nav_state == "ARRIVED"
+    published = [call.args[0].data for call in node.status_publisher.publish.call_args_list]
+    assert "PLACE,LABORATORY" in published
+    assert "NAV,CORRIDOR" in published
+    assert "ARRIVED,RADIOLOGY" in published
+
+    diag = ESP32Interface.build_diagnostics_dict(node)
+    assert diag["navigation"] == {"place": "RADIOLOGY", "state": "ARRIVED"}
+
+
+

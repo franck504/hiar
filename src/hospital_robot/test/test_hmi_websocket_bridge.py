@@ -496,3 +496,36 @@ def test_orientation_menu_and_stray_yes_do_not_start_a_mission(bridge_node):
             assert node.hmi_request_pub.published == []
 
     asyncio.run(_run())
+
+
+def test_navigation_status_broadcasts_place_and_arrived(bridge_node):
+    """PLACE:<DEST> et ARRIVED:<DEST> déclenchent les broadcasts WebSocket mobile/TTS."""
+    node, port = bridge_node
+
+    async def _run():
+        async with websockets.connect(f"ws://127.0.0.1:{port}/ws") as ws:
+            await asyncio.wait_for(ws.recv(), timeout=2.0)  # welcome
+
+            node._on_navigation_status(FakeMsg("PLACE:LABORATORY"))
+            msg1 = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+            assert msg1["topic"] == "robot/mission/status"
+            assert msg1["payload"]["place"] == "LABORATORY"
+
+            node._on_navigation_status(FakeMsg("ARRIVED:RADIOLOGY"))
+            received = {}
+            for _ in range(3):
+                m = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                received[m["topic"]] = m["payload"]
+
+            assert received["robot/mission/status"]["status"] == "ARRIVED"
+            assert received["robot/mission/status"]["destination"] == "RADIOLOGY"
+            assert received["server/instruction"]["value_to_show"] == {
+                "field_id": "mission_state",
+                "value": "ARRIVED",
+            }
+            assert received["server/instruction"]["instruction_ui"]["destination"] == "Radiologie"
+            assert received["server/instruction"]["robot_status"]["face_expression"] == "happy"
+            assert "radiologie" in received["voice/tts/request"]["text"].lower()
+
+    asyncio.run(_run())
+

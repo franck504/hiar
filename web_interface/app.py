@@ -1134,6 +1134,7 @@ def api_system_diagnostics():
                 "port": "/dev/ttyUSB0",
                 "detail": "Pont ROS 2 hors ligne ou en démarrage",
             },
+            "navigation": {"place": None, "state": "offline"},
             "sensors": {
                 "ultrasonic": {"status": "offline", "distance_cm": None, "detail": "Hors ligne"},
                 "ultrasonic_left": {"status": "offline", "distance_cm": None, "detail": "Hors ligne"},

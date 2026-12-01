@@ -262,6 +262,7 @@
             "enum": [
               "PHARMACY",
               "LABORATORY",
+              "RADIOLOGY",
               "RECEPTION"
             ]
           }
@@ -290,6 +291,13 @@
           "analyses",
           "prise de sang"
         ],
+        "RADIOLOGY": [
+          "radiologie",
+          "radio",
+          "radiographie",
+          "échographie",
+          "scanner"
+        ],
         "RECEPTION": [
           "réception",
           "accueil général",
@@ -307,6 +315,7 @@
             "enum": [
               "PHARMACY",
               "LABORATORY",
+              "RADIOLOGY",
               "RECEPTION"
             ]
           }

@@ -8,8 +8,13 @@ def test_three_categories():
     assert set(CATALOG) == {"CONSULTATION", "ORIENTATION", "INFORMATION"}
 
 
-def test_orientation_has_three_destinations():
-    assert set(CATALOG["ORIENTATION"]["items"]) == {"PHARMACY", "LABORATORY", "RECEPTION"}
+def test_orientation_has_four_destinations():
+    assert set(CATALOG["ORIENTATION"]["items"]) == {
+        "PHARMACY",
+        "LABORATORY",
+        "RADIOLOGY",
+        "RECEPTION",
+    }
 
 
 def test_vital_signs_not_available_yet():

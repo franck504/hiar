@@ -1,11 +1,11 @@
 // ============================================
 // HIAR - ESP32 NAVIGATION COULOIRS + VITAUX
-// Fichier : HIAR_ESP32_integration_vitals.ino
+// Fichier : HIAR_ESP32_3US_vitals.ino
 // Carte   : ESP32 Dev Module / ESP32-WROOM-32
 // Core    : Arduino ESP32 3.x
 // Baud    : 115200
 //
-// Navigation : L298N + HC-SR04 + IR analogiques
+// Navigation : L298N + 3 x HC-SR04 (avant, gauche, droite), sans IR
 // Vitaux     : DS18B20 + MAX30102
 // SpO2       : NON implémenté (toujours NA)
 //
@@ -24,10 +24,6 @@
 #include <DallasTemperature.h>
 #include "MAX30105.h"
 #include "heartRate.h"
-#include "mbedtls/md.h"
-
-// Clé secrète partagée pour authentification UART (Item 16)
-const char* HIAR_AUTH_KEY = "hiar_esp32_secret_key_2026";
 
 // ============================================
 // ENUMS
@@ -101,35 +97,58 @@ const int MOTOR_B_IN1 = 14;
 const int MOTOR_B_IN2 = 18;
 
 // ============================================
-// HC-SR04
+// 3 x HC-SR04 : AVANT, GAUCHE, DROITE
 // ============================================
+//
+// ATTENTION : l'ECHO du HC-SR04 sort en 5 V, l'ESP32 ne
+// supporte que 3,3 V. Mettre un pont diviseur sur CHAQUE
+// ECHO (ex. 1 kohm en serie + 2 kohm vers GND).
+// GPIO 34, 35 et 36 sont des entrees seulement : parfait
+// pour les ECHO.
 
-const int ULTRASONIC_TRIG = 13;
-const int ULTRASONIC_ECHO = 34;
+const int US_FRONT = 0;
+const int US_LEFT  = 1;
+const int US_RIGHT = 2;
+
+const int ULTRASONIC_TRIG       = 13;   // avant
+const int ULTRASONIC_ECHO       = 34;
+const int ULTRASONIC_TRIG_LEFT  = 32;
+const int ULTRASONIC_ECHO_LEFT  = 35;
+const int ULTRASONIC_TRIG_RIGHT = 33;
+const int ULTRASONIC_ECHO_RIGHT = 36;
+
+const int US_TRIG_PINS[3] = {
+  ULTRASONIC_TRIG, ULTRASONIC_TRIG_LEFT, ULTRASONIC_TRIG_RIGHT
+};
 
 const unsigned long ULTRASONIC_TIMEOUT_US = 25000;
-const unsigned long ULTRASONIC_MIN_INTERVAL_US = 60000;
 
-// ============================================
-// CAPTEURS IR ANALOGIQUES
-// ============================================
+// Un seul capteur tire a la fois (sinon les echos se melangent).
+// Ordre : AVANT, GAUCHE, AVANT, DROITE. Un tir toutes les
+// GUARD_INTERVAL ms -> l'avant est mesure toutes les 60 ms,
+// chaque cote toutes les 120 ms.
+const unsigned long ULTRASONIC_MIN_INTERVAL_US = 30000;
+const int US_SLOT_COUNT = 4;
+const int US_SLOTS[US_SLOT_COUNT] = {
+  US_FRONT, US_LEFT, US_FRONT, US_RIGHT
+};
 
-const int IR_LEFT_PIN  = 32;
-const int IR_RIGHT_PIN = 33;
+// Ouverture de couloir = distance laterale superieure a
+// SIDE_OPEN_CM. A regler : > (largeur couloir principal -
+// largeur robot) et < (ecart mur -> fond d'un couloir lateral).
+// Exemple piste 50 cm, robot 16 cm : mur a 17 cm (jusqu'a
+// 34 cm si le robot colle l'autre mur), fond du couloir a ~87 cm.
+const float SIDE_OPEN_CM = 40.0f;
 
-const int IR_LEFT_THRESHOLD  = 1200;
-const int IR_RIGHT_THRESHOLD = 1200;
+// Mesure laterale plus vieille que ca = inconnue (ignoree,
+// jamais prise pour une ouverture).
+const unsigned long SIDE_MAX_AGE_MS = 450;
 
-// 1 = LIBRE (ouverture) ; 0 = MUR / OBSTACLE
+// Affiche DIST_L / DIST_R a chaque mesure laterale
+const bool PRINT_SIDE_DIST = true;
 
-int lastIrLeftState  = -1;
-int lastIrRightState = -1;
-
-unsigned long lastIrPublish = 0;
-const unsigned long IR_PUBLISH_INTERVAL = 100;
-
-unsigned long lastIrRawPublish = 0;
-const unsigned long IR_RAW_PUBLISH_INTERVAL = 250;
+float sideDist[2] = { -1.0f, -1.0f };      // 0 = gauche, 1 = droite
+unsigned long sideMs[2] = { 0, 0 };
 
 // ============================================
 // PWM ET VITESSE
@@ -138,7 +157,9 @@ const unsigned long IR_RAW_PUBLISH_INTERVAL = 250;
 const int PWM_FREQ = 20000;
 const int PWM_RESOLUTION = 8;
 
-const int MOTOR_SPEED_PERCENT = 5;
+// Vitesse supposee ~20 cm/s a 50 %. ALIGN_MS depend de la vitesse :
+// si vous changez ce pourcentage, recalibrez ALIGN_MS et les TURN_*.
+const int MOTOR_SPEED_PERCENT = 50;
 const int MOTOR_SPEED =
   (255 * MOTOR_SPEED_PERCENT) / 100;
 
@@ -154,7 +175,7 @@ const unsigned long MAX_DISTANCE_AGE_MS = 200;
 
 const int MAX_INVALID_READS = 3;
 
-const unsigned long GUARD_INTERVAL = 60;
+const unsigned long GUARD_INTERVAL = 30;   // un tir ultrason toutes les 30 ms
 
 const unsigned long REVERSE_PAUSE_MS = 150;
 
@@ -168,19 +189,59 @@ bool autoMode = false;
 // NAVIGATION ENTRE LIEUX - CONSTANTES
 // ============================================
 
-const unsigned long OPENING_CONFIRM_MS = 300;   // vide pendant 300 ms = couloir
-const unsigned long WALL_CONFIRM_MS    = 300;   // mur revenu pendant 300 ms
+const unsigned long OPENING_CONFIRM_MS = 120;   // 2 mesures laterales consecutives 'ouvert' = couloir
+const unsigned long WALL_CONFIRM_MS    = 120;   // 2 mesures 'mur' consecutives = fin d'ouverture
 const unsigned long TURN_180_MS        = 1800;  // A CALIBRER
 const unsigned long TURN_90_MS         = 900;   // A CALIBRER (= TURN_180_MS / 2)
-const unsigned long ALIGN_MS           = 100;   // avance pour se centrer devant le couloir
+// ALIGN_MS : duree d'avance (moteurs en marche) comptee depuis la
+// PREMIERE mesure 'ouvert', pour centrer le robot devant le couloir.
+// Tolerance serree : environ +/- 60 ms (+/- 1,2 cm) a 20 cm/s.
+const unsigned long ALIGN_MS           = 610;   // A CALIBRER
 const unsigned long NAV_MAX_MS         = 90000;
 const unsigned long NAV_RETRY_MS       = 200;
+const unsigned long EXIT_MAX_MS        = 15000; // sortie de couloir : abandon apres 15 s
 
 // Pendant la sortie d'un couloir, l'ultrason regarde le mur d'en face :
 // la garde est réduite. EXIT_DONE_CM = (largeur couloir principal / 2)
 // - (distance centre robot -> ultrason). Ex : 60/2 - 14 = 16 -> 17.
 const float EXIT_STOP_CM = 12.0f;
-const float EXIT_DONE_CM = 17.0f;
+const float EXIT_DONE_CM = 15.0f;
+
+// ============================================
+// RECENTRAGE (ultrasons gauche + droite)
+// ============================================
+//
+// Dans le couloir principal et dans un couloir lateral, on compare
+// la distance gauche et la distance droite. Si l'ecart (corrige de
+// sa tendance) depasse CENTER_DEADBAND_CM, une roue ralentit pendant
+// CENTER_PULSE_MS : le robot se recentre et reste parallele aux murs
+// meme avec une derive moteur ou un virage imprecis.
+// Desactive pres d'une ouverture (somme gauche + droite trop grande).
+
+const bool  CENTER_ON            = true;
+const float CENTER_DEADBAND_CM   = 5.0f;
+const float CENTER_LOOKAHEAD_S   = 0.6f;
+const unsigned long CENTER_PULSE_MS  = 200;
+const unsigned long CENTER_SETTLE_MS = 100;
+
+// Somme gauche + droite max pour corriger (~ largeur libre du couloir
+// principal = largeur couloir - largeur robot, + marge)
+const float CENTER_SUM_MAX_CM = 40.0f;
+
+// Roue lente pendant une correction, en % de MOTOR_SPEED.
+// Attention : si MOTOR_SPEED * ce pourcentage passe sous la zone
+// morte des moteurs, la roue s'arrete (correction plus brusque).
+const int STEER_SLOW_PERCENT = 40;
+
+const int CENTER_HIST = 6;
+
+int steerBias = 0;                 // -1 = vers la gauche, +1 = vers la droite
+unsigned long steerUntil = 0;
+
+unsigned long centerT = 0;
+float centerErrHist[CENTER_HIST];
+unsigned long centerTimeHist[CENTER_HIST];
+int centerN = 0;
 
 // ============================================
 // NAVIGATION ENTRE LIEUX - ETAT
@@ -202,7 +263,8 @@ unsigned long navStartMs = 0;
 unsigned long navTurnStart = 0;
 unsigned long navLastTry = 0;
 unsigned long turnDuration = 0;
-unsigned long alignStart = 0;
+unsigned long alignAccum = 0;   // temps d'avance cumule pendant NAV_ALIGN
+unsigned long alignLast = 0;
 unsigned long exitStartMs = 0;
 
 // ============================================
@@ -222,6 +284,9 @@ bool rxDiscard = false;
 // ============================================
 
 volatile UsState usState = US_IDLE;
+
+volatile uint8_t usSensor = US_FRONT;   // capteur en cours de mesure
+int usSlot = 0;
 
 volatile unsigned long usEchoStartUs = 0;
 volatile unsigned long usEchoDurationUs = 0;
@@ -350,19 +415,19 @@ float currentStopCm() {
 }
 
 // ============================================
-// ISR ULTRASON
+// ISR ULTRASON (une par capteur, une seule mesure a la fois)
 // ============================================
 
-void IRAM_ATTR ultrasonicISR() {
+static inline __attribute__((always_inline))
+void usEdge(uint8_t idx, int echoPin) {
 
   unsigned long now = micros();
 
-  if (usState != US_WAITING_ECHO) {
+  if (usState != US_WAITING_ECHO || usSensor != idx) {
     return;
   }
 
-  if (gpio_get_level(
-        (gpio_num_t)ULTRASONIC_ECHO) == 1) {
+  if (gpio_get_level((gpio_num_t)echoPin) == 1) {
 
     usEchoStartUs = now;
     usEchoStarted = true;
@@ -380,11 +445,15 @@ void IRAM_ATTR ultrasonicISR() {
   }
 }
 
+void IRAM_ATTR ultrasonicIsrFront() { usEdge(US_FRONT, ULTRASONIC_ECHO); }
+void IRAM_ATTR ultrasonicIsrLeft()  { usEdge(US_LEFT,  ULTRASONIC_ECHO_LEFT); }
+void IRAM_ATTR ultrasonicIsrRight() { usEdge(US_RIGHT, ULTRASONIC_ECHO_RIGHT); }
+
 // ============================================
 // DEMANDE ULTRASON
 // ============================================
 
-bool requestUltrasonic() {
+bool requestUltrasonic(int sensor) {
 
   if (usState != US_IDLE) {
     return false;
@@ -405,17 +474,19 @@ bool requestUltrasonic() {
   usResultValid = false;
   usEchoStarted = false;
 
+  usSensor = (uint8_t)sensor;
+
   usTriggerTimeUs = micros();
 
   usState = US_WAITING_ECHO;
 
   interrupts();
 
-  digitalWrite(ULTRASONIC_TRIG, HIGH);
+  digitalWrite(US_TRIG_PINS[sensor], HIGH);
 
   delayMicroseconds(10);
 
-  digitalWrite(ULTRASONIC_TRIG, LOW);
+  digitalWrite(US_TRIG_PINS[sensor], LOW);
 
   return true;
 }
@@ -484,9 +555,29 @@ bool getUltrasonicDistance(float &dist) {
 // commande répétée identique.
 // ============================================
 
+// PWM en marche avant, avec le biais de recentrage :
+// roue A = gauche, roue B = droite.
+void applyForwardPwm() {
+
+  int slow = (MOTOR_SPEED * STEER_SLOW_PERCENT) / 100;
+
+  ledcWrite(MOTOR_A_EN, steerBias < 0 ? slow : MOTOR_SPEED);
+  ledcWrite(MOTOR_B_EN, steerBias > 0 ? slow : MOTOR_SPEED);
+}
+
 void setMotion(MotionMode mode) {
 
   MotionMode previousMode = motionMode;
+
+  // Apres/avant une rotation, les mesures laterales ne valent plus rien
+  if (mode != previousMode &&
+      (mode == MODE_LEFT || mode == MODE_RIGHT ||
+       previousMode == MODE_LEFT || previousMode == MODE_RIGHT)) {
+    sideDist[0] = -1.0f;
+    sideDist[1] = -1.0f;
+  }
+
+  if (mode != MODE_FORWARD) steerBias = 0;
 
   motionPending = false;
 
@@ -515,8 +606,7 @@ void setMotion(MotionMode mode) {
       digitalWrite(MOTOR_B_IN1, HIGH);
       digitalWrite(MOTOR_B_IN2, LOW);
 
-      ledcWrite(MOTOR_A_EN, MOTOR_SPEED);
-      ledcWrite(MOTOR_B_EN, MOTOR_SPEED);
+      applyForwardPwm();
 
       break;
 
@@ -619,6 +709,17 @@ float computeGuardDistance() {
 // GARDE AVANT HC-SR04
 // ============================================
 
+// Etat d'un cote : 1 = ouverture, 0 = mur, -1 = inconnu
+// (pas de mesure, mesure perdue ou trop vieille)
+int sideState(int side) {
+
+  if (sideDist[side] < 0.0f) return -1;
+
+  if (millis() - sideMs[side] > SIDE_MAX_AGE_MS) return -1;
+
+  return sideDist[side] > SIDE_OPEN_CM ? 1 : 0;
+}
+
 void updateForwardGuard() {
 
   float d;
@@ -627,7 +728,26 @@ void updateForwardGuard() {
 
   if (getUltrasonicDistance(d)) {
 
-    if (d < 0.0f) {
+    if (usSensor != US_FRONT) {
+
+      // --- mesure laterale ---
+      int side = (usSensor == US_LEFT) ? 0 : 1;
+
+      if (d < 0.0f) {
+
+        sideDist[side] = -1.0f;
+
+      } else {
+
+        sideDist[side] = d;
+        sideMs[side] = now;
+
+        if (PRINT_SIDE_DIST) {
+          Serial.printf(side == 0 ? "DIST_L,%.1f\n" : "DIST_R,%.1f\n", d);
+        }
+      }
+
+    } else if (d < 0.0f) {
 
       invalidCount++;
 
@@ -717,77 +837,10 @@ void updateForwardGuard() {
     return;
   }
 
-  if (requestUltrasonic()) {
+  // Tir suivant de la tournee AVANT, GAUCHE, AVANT, DROITE
+  if (requestUltrasonic(US_SLOTS[usSlot])) {
     lastGuardTrigger = now;
-  }
-}
-
-// ============================================
-// LECTURE IR
-// ============================================
-
-int readIrState(int pin) {
-
-  int rawValue = analogRead(pin);
-
-  int threshold =
-    (pin == IR_LEFT_PIN)
-      ? IR_LEFT_THRESHOLD
-      : IR_RIGHT_THRESHOLD;
-
-  return rawValue > threshold ? 1 : 0;
-}
-
-// ============================================
-// PUBLICATION IR
-// ============================================
-
-void publishIrStates() {
-
-  unsigned long now = millis();
-
-  int leftRaw = analogRead(IR_LEFT_PIN);
-  int rightRaw = analogRead(IR_RIGHT_PIN);
-
-  int leftState =
-    leftRaw > IR_LEFT_THRESHOLD ? 1 : 0;
-
-  int rightState =
-    rightRaw > IR_RIGHT_THRESHOLD ? 1 : 0;
-
-  if (now - lastIrRawPublish >=
-      IR_RAW_PUBLISH_INTERVAL) {
-
-    Serial.print("IR_RAW,LEFT,");
-    Serial.println(leftRaw);
-
-    Serial.print("IR_RAW,RIGHT,");
-    Serial.println(rightRaw);
-
-    lastIrRawPublish = now;
-  }
-
-  bool publishPeriodic =
-    (now - lastIrPublish >= IR_PUBLISH_INTERVAL);
-
-  if (leftState != lastIrLeftState ||
-      publishPeriodic) {
-
-    Serial.printf("IR,LEFT,%d\n", leftState);
-
-    lastIrLeftState = leftState;
-  }
-
-  if (rightState != lastIrRightState ||
-      publishPeriodic) {
-
-    Serial.printf("IR,RIGHT,%d\n", rightState);
-
-    lastIrRightState = rightState;
-  }
-
-  if (publishPeriodic) {
-    lastIrPublish = now;
+    usSlot = (usSlot + 1) % US_SLOT_COUNT;
   }
 }
 
@@ -935,8 +988,9 @@ void decideAutonomousMotion() {
     lastRawDistance >= OBSTACLE_STOP_CM &&
     lastFilteredDistance >= OBSTACLE_STOP_CM;
 
-  int irLeft = readIrState(IR_LEFT_PIN);
-  int irRight = readIrState(IR_RIGHT_PIN);
+  // 1 = libre, 0 = mur ou inconnu
+  int irLeft  = (sideState(0) == 1) ? 1 : 0;
+  int irRight = (sideState(1) == 1) ? 1 : 0;
 
   if (frontClear) {
 
@@ -1171,13 +1225,30 @@ void updateNavigation() {
   // --- CENTRAGE DEVANT LE COULOIR PUIS VIRAGE A 90 ---
   if (navState == NAV_ALIGN) {
 
-    if (now - alignStart >= ALIGN_MS) {
+    // Compter seulement le temps ou le robot avance vraiment : une
+    // mesure avant perdue coupe le moteur, ca ne doit pas decaler
+    // le point de virage.
+    unsigned long dtAlign = now - alignLast;
+    alignLast = now;
+
+    if (motionMode == MODE_FORWARD) alignAccum += dtAlign;
+
+    if (alignAccum >= ALIGN_MS) {
 
       setMotion(MODE_IDLE);
 
       // couloirs a gauche a l'aller, a droite au retour
       startTurn(facing == 1 ? MODE_LEFT : MODE_RIGHT,
                 TURN_90_MS, TN_ENTER);
+
+      return;
+    }
+
+    if (motionMode != MODE_FORWARD && !motionPending &&
+        now - navLastTry >= NAV_RETRY_MS) {
+
+      navLastTry = now;
+      requestMotion(MODE_FORWARD);
     }
 
     return;
@@ -1233,7 +1304,18 @@ void updateNavigation() {
 
     } else if (motionMode != MODE_FORWARD) {
 
-      navStop("EXIT_BLOCKED");
+      // Une mesure avant perdue a coupe le moteur : on relance.
+      // On abandonne seulement apres EXIT_MAX_MS.
+      if (now - exitStartMs > EXIT_MAX_MS) {
+
+        navStop("EXIT_BLOCKED");
+
+      } else if (!motionPending &&
+                 now - navLastTry >= NAV_RETRY_MS) {
+
+        navLastTry = now;
+        requestMotion(MODE_FORWARD);
+      }
     }
 
     return;
@@ -1260,11 +1342,12 @@ void updateNavigation() {
     requestMotion(MODE_FORWARD);
   }
 
-  // Compter les couloirs : IR gauche a l'aller, IR droit au retour
-  bool clear =
-    (readIrState(facing == 1 ? IR_LEFT_PIN : IR_RIGHT_PIN) == 1);
+  // Compter les couloirs : ultrason gauche a l'aller, droit au retour.
+  // Mesure inconnue (-1) : on n'en tire aucune conclusion.
+  int side = sideState(facing == 1 ? 0 : 1);
 
-  if (motionMode == MODE_FORWARD && openingEvent(clear)) {
+  if (motionMode == MODE_FORWARD && side >= 0 &&
+      openingEvent(side == 1)) {
 
     int np = currentPlace + facing;
 
@@ -1275,10 +1358,107 @@ void updateNavigation() {
       Serial.printf("PLACE,%s\n", PLACE_NAMES[currentPlace]);
 
       if (currentPlace == targetPlace) {
-        alignStart = now;
+        // openT0 = premiere mesure 'ouvert' (debut de la detection)
+        alignAccum = now - openT0;
+        alignLast = now;
         navState = NAV_ALIGN;
       }
     }
+  }
+}
+
+// ============================================
+// RECENTRAGE
+// ============================================
+
+void centerReset() {
+  centerT = 0;
+  centerN = 0;
+}
+
+void updateCentering() {
+
+  unsigned long now = millis();
+
+  // fin d'une impulsion
+  if (steerBias != 0 &&
+      (now >= steerUntil || motionMode != MODE_FORWARD)) {
+
+    steerBias = 0;
+
+    if (motionMode == MODE_FORWARD) applyForwardPwm();
+  }
+
+  if (!CENTER_ON || motionMode != MODE_FORWARD ||
+      (navState != NAV_DRIVING && navState != NAV_ENTER_DRIVE)) {
+
+    centerReset();
+    return;
+  }
+
+  // les deux cotes doivent voir un mur
+  if (sideState(0) != 0 || sideState(1) != 0) {
+
+    centerReset();
+    return;
+  }
+
+  // attendre une paire de mesures fraiches
+  if (sideMs[0] <= centerT || sideMs[1] <= centerT) return;
+
+  unsigned long t = (sideMs[0] > sideMs[1]) ? sideMs[0] : sideMs[1];
+
+  centerT = t;
+
+  // gauche + droite = largeur libre du couloir ; plus grand =
+  // bord d'ouverture, mesure faussee
+  if (sideDist[0] + sideDist[1] > CENTER_SUM_MAX_CM) {
+
+    centerN = 0;
+    return;
+  }
+
+  float err = sideDist[0] - sideDist[1];   // > 0 : plus de place a gauche
+
+  if (centerN == CENTER_HIST) {
+
+    for (int i = 1; i < CENTER_HIST; i++) {
+      centerErrHist[i - 1] = centerErrHist[i];
+      centerTimeHist[i - 1] = centerTimeHist[i];
+    }
+
+    centerN--;
+  }
+
+  centerErrHist[centerN] = err;
+  centerTimeHist[centerN] = t;
+  centerN++;
+
+  // tendance : variation de l'ecart sur l'historique (cm/s)
+  float derr = 0.0f;
+
+  if (centerN >= 3) {
+
+    float dt = (centerTimeHist[centerN - 1] - centerTimeHist[0]) / 1000.0f;
+
+    if (dt >= 0.25f) {
+      derr = (centerErrHist[centerN - 1] - centerErrHist[0]) / dt;
+    }
+  }
+
+  if (centerN < 3 && fabsf(err) <= 2.0f * CENTER_DEADBAND_CM) return;
+
+  float predicted = err + derr * CENTER_LOOKAHEAD_S;
+
+  if (fabsf(predicted) > CENTER_DEADBAND_CM &&
+      now >= steerUntil + CENTER_SETTLE_MS) {
+
+    steerBias = (predicted > 0) ? -1 : 1;   // plus de place a gauche -> aller a gauche
+    steerUntil = now + CENTER_PULSE_MS;
+
+    applyForwardPwm();
+
+    centerN = 0;
   }
 }
 
@@ -1578,46 +1758,10 @@ void manualMotion(MotionMode m) {
   requestMotion(m);
 }
 
-void handleAuthChallenge(const char* nonce) {
-  char cleanNonce[16];
-  size_t len = 0;
-  while (nonce[len] && nonce[len] != '\r' && nonce[len] != '\n' && nonce[len] != ' ' && len < 15) {
-    cleanNonce[len] = nonce[len];
-    len++;
-  }
-  cleanNonce[len] = '\0';
-
-  byte hmacResult[32];
-  mbedtls_md_context_t ctx;
-  mbedtls_md_type_t md_type = MBEDTLS_MD_SHA256;
-
-  mbedtls_md_init(&ctx);
-  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(md_type), 1);
-  mbedtls_md_hmac_starts(&ctx, (const unsigned char*)HIAR_AUTH_KEY, strlen(HIAR_AUTH_KEY));
-  mbedtls_md_hmac_update(&ctx, (const unsigned char*)cleanNonce, strlen(cleanNonce));
-  mbedtls_md_hmac_finish(&ctx, hmacResult);
-  mbedtls_md_free(&ctx);
-
-  Serial.print("AUTH,");
-  for (int i = 0; i < 32; i++) {
-    if (hmacResult[i] < 0x10) Serial.print("0");
-    Serial.print(hmacResult[i], HEX);
-  }
-  Serial.println();
-}
-
 void handleCommand(char* cmd) {
 
   for (char* p = cmd; *p; p++) {
     *p = toupper((unsigned char)*p);
-  }
-
-  // ----------------------------------------
-  // AUTH (Authentification UART HMAC-SHA256 - Item 16)
-  // ----------------------------------------
-  if (strncmp(cmd, "AUTH,", 5) == 0) {
-    handleAuthChallenge(cmd + 5);
-    return;
   }
 
   if (strncmp(cmd, "GOTO,", 5) == 0 ||
@@ -1762,23 +1906,33 @@ void setup() {
 
   setMotion(MODE_IDLE);
 
-  // Ultrason
-  pinMode(ULTRASONIC_TRIG, OUTPUT);
-  digitalWrite(ULTRASONIC_TRIG, LOW);
+  // Ultrasons : avant, gauche, droite
+  for (int i = 0; i < 3; i++) {
+    pinMode(US_TRIG_PINS[i], OUTPUT);
+    digitalWrite(US_TRIG_PINS[i], LOW);
+  }
 
   pinMode(ULTRASONIC_ECHO, INPUT);
+  pinMode(ULTRASONIC_ECHO_LEFT, INPUT);
+  pinMode(ULTRASONIC_ECHO_RIGHT, INPUT);
 
   attachInterrupt(
     digitalPinToInterrupt(ULTRASONIC_ECHO),
-    ultrasonicISR,
+    ultrasonicIsrFront,
     CHANGE
   );
 
-  // IR analogiques
-  analogReadResolution(12);
+  attachInterrupt(
+    digitalPinToInterrupt(ULTRASONIC_ECHO_LEFT),
+    ultrasonicIsrLeft,
+    CHANGE
+  );
 
-  analogSetPinAttenuation(IR_LEFT_PIN, ADC_11db);
-  analogSetPinAttenuation(IR_RIGHT_PIN, ADC_11db);
+  attachInterrupt(
+    digitalPinToInterrupt(ULTRASONIC_ECHO_RIGHT),
+    ultrasonicIsrRight,
+    CHANGE
+  );
 
   // Capteurs vitaux
   Wire.begin();
@@ -1821,11 +1975,11 @@ void loop() {
 
   updateNavigation();
 
+  updateCentering();
+
   decideAutonomousMotion();
 
   checkMoveTimeout();
-
-  publishIrStates();
 
   vitalsUpdate();
 }

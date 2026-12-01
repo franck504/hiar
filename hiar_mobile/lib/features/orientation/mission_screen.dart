@@ -8,7 +8,7 @@ import '../../ui/theme/hiar_typography.dart';
 
 class MissionScreen extends StatelessWidget {
   final String destinationLabel;
-  final String missionState; // 'STARTING', 'RUNNING', 'STOPPED', 'TIMEOUT'
+  final String missionState; // 'STARTING', 'RUNNING', 'STOPPED', 'TIMEOUT', 'ARRIVED'
   final VoidCallback onStopRobot;
   final VoidCallback? onResumeRobot;
   final VoidCallback onFinish;
@@ -40,13 +40,14 @@ class MissionScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isStopped = missionState == 'STOPPED' || missionState == 'TIMEOUT';
+    final isArrived = missionState == 'ARRIVED';
+    final isStopped = !isArrived && (missionState == 'STOPPED' || missionState == 'TIMEOUT');
 
     return LandscapeScaffold(
       title: "Accompagnement",
       showBack: true,
       onBack: () {
-        if (!isStopped) {
+        if (!isStopped && !isArrived) {
           onStopRobot();
         }
         onFinish();
@@ -54,8 +55,10 @@ class MissionScreen extends StatelessWidget {
       voiceState: voiceState,
       voiceStatus: voiceStatus,
       recognizedText: recognizedText,
-      voiceTip: isStopped ? "Dites « Reprendre » ou « Terminer »" : "Dites « Stop » pour arrêter le robot",
-      faceExpression: isStopped ? 'emergency' : faceExpression,
+      voiceTip: isArrived
+          ? "Dites « Terminer » pour revenir à l'accueil"
+          : (isStopped ? "Dites « Reprendre » ou « Terminer »" : "Dites « Stop » pour arrêter le robot"),
+      faceExpression: isArrived ? 'happy' : (isStopped ? 'emergency' : faceExpression),
       onMicTap: onMicTap,
       onSettingsTap: onSettingsTap,
       isRobotConnected: isRobotConnected,
@@ -65,21 +68,28 @@ class MissionScreen extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 1. Carte d'état de la mission (bleu en route, rouge à l'arrêt)
+            // 1. Carte d'état de la mission (bleu en route, rouge à l'arrêt, vert à l'arrivée)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: HiarSpace.xl, vertical: HiarSpace.xl),
               decoration: BoxDecoration(
-                gradient: isStopped
+                gradient: isArrived
                     ? const LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: [Color(0xFF7F1D1D), Color(0xFFB91C1C)],
+                        colors: [Color(0xFF065F46), Color(0xFF059669)],
                       )
-                    : HiarGradients.heroDark,
+                    : (isStopped
+                        ? const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFF7F1D1D), Color(0xFFB91C1C)],
+                          )
+                        : HiarGradients.heroDark),
                 borderRadius: HiarRadius.lgAll,
                 boxShadow: [
                   BoxShadow(
-                    color: (isStopped ? HiarColors.err : HiarColors.secondary).withOpacity(0.22),
+                    color: (isArrived ? HiarColors.ok : (isStopped ? HiarColors.err : HiarColors.secondary))
+                        .withOpacity(0.22),
                     blurRadius: 24,
                     offset: const Offset(0, 8),
                   ),
@@ -88,25 +98,31 @@ class MissionScreen extends StatelessWidget {
               child: Column(
                 children: [
                   HiarIconBox(
-                    isStopped ? Icons.stop_circle_outlined : Icons.directions_walk_rounded,
+                    isArrived
+                        ? Icons.check_circle_outline_rounded
+                        : (isStopped ? Icons.stop_circle_outlined : Icons.directions_walk_rounded),
                     onDark: true,
                     size: 56,
                   ),
                   const SizedBox(height: HiarSpace.md),
                   Text(
-                    isStopped ? "Le robot s'est arrêté." : "Je vous accompagne vers : $destinationLabel",
+                    isArrived
+                        ? "Vous êtes arrivé : $destinationLabel"
+                        : (isStopped ? "Le robot s'est arrêté." : "Je vous accompagne vers : $destinationLabel"),
                     style: HiarTypography.title.copyWith(color: Colors.white),
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: HiarSpace.xs),
                   Text(
-                    isStopped
-                        ? "Vous pouvez reprendre le guidage ou retourner à l'accueil."
-                        : "Veuillez me suivre en restant vigilant.",
+                    isArrived
+                        ? "Vous pouvez terminer l'accompagnement pour revenir à l'accueil."
+                        : (isStopped
+                            ? "Vous pouvez reprendre le guidage ou retourner à l'accueil."
+                            : "Veuillez me suivre en restant vigilant."),
                     style: HiarTypography.body.copyWith(color: Colors.white70),
                     textAlign: TextAlign.center,
                   ),
-                  if (!isStopped && (dynamicFields?['distance'] != null || dynamicFields?['eta'] != null)) ...[
+                  if (!isStopped && !isArrived && (dynamicFields?['distance'] != null || dynamicFields?['eta'] != null)) ...[
                     const SizedBox(height: HiarSpace.md),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -144,8 +160,16 @@ class MissionScreen extends StatelessWidget {
             ),
             const SizedBox(height: HiarSpace.lg),
 
-            // 2. Commandes : arrêt d'urgence, ou reprise / fin
-            if (!isStopped)
+            // 2. Commandes : arrêt d'urgence, arrivée, ou reprise / fin
+            if (isArrived)
+              HiarButton.success(
+                label: "Terminer",
+                icon: Icons.check_rounded,
+                voiceHint: "Terminer",
+                expand: true,
+                onPressed: onFinish,
+              )
+            else if (!isStopped)
               HiarButton.danger(
                 label: "ARRÊT DU ROBOT",
                 icon: Icons.stop_rounded,

@@ -1216,6 +1216,7 @@ class HMIWebSocketBridgeNode(ConsultationVoiceMixin, Node):
             self._publish_navigation_command("RESUME")
 
         elif action_id in {"mission.dismiss", "mission.finish"}:
+            self._active_destination_label = None
             self._publish_navigation_command("HOME")
 
         elif action_id == "splash.start":
@@ -1484,14 +1485,105 @@ class HMIWebSocketBridgeNode(ConsultationVoiceMixin, Node):
             self.broadcast_threadsafe("server/instruction", interrupt_instruction)
 
     def _on_navigation_status(self, msg):
-        """Reçoit /navigation/status (RUNNING, MISSION_TIMEOUT, BLOCKED, etc.)."""
+        """Reçoit /navigation/status (RUNNING, PLACE:<DEST>, ARRIVED:<DEST>, OBSTACLE_WAIT, EXIT_BLOCKED, MISSION_TIMEOUT, BLOCKED)."""
         nav_status = msg.data.strip()
+        depts = getattr(getattr(self, "intent_parser", None), "DEPARTMENTS", {})
+
+        if nav_status.startswith("PLACE:"):
+            place_key = nav_status.split(":", 1)[1].strip().upper()
+            place_label = depts.get(place_key, {}).get("label", place_key)
+            self.broadcast_threadsafe(
+                "robot/mission/status",
+                {
+                    "navigation_status": nav_status,
+                    "place": place_key,
+                    "place_label": place_label,
+                },
+            )
+            return
+
+        if nav_status.startswith("ARRIVED:"):
+            dest_key = nav_status.split(":", 1)[1].strip().upper()
+            dept_info = depts.get(dest_key, {})
+            dest_label = dept_info.get("label") or getattr(self, "_active_destination_label", None) or dest_key
+            dest_spoken = dept_info.get("spoken") or dest_label
+            speech = f"Nous sommes arrivés : {dest_spoken}."
+            self.broadcast_threadsafe(
+                "robot/mission/status",
+                {
+                    "status": "ARRIVED",
+                    "navigation_status": nav_status,
+                    "destination": dest_key,
+                    "destination_label": dest_label,
+                },
+            )
+            arrived_instruction = {
+                "origin": "server",
+                "text_to_speak": speech,
+                "speech_priority": "normal",
+                "instruction_ui": {
+                    "screen": "mission",
+                    "destination": dest_label,
+                    "require_confirmation": False,
+                },
+                "value_to_show": {
+                    "field_id": "mission_state",
+                    "value": "ARRIVED",
+                },
+                "fields": {
+                    "mission_state": "ARRIVED",
+                    "destination": dest_label,
+                },
+                "voice_hints": ["Terminer", "Accueil"],
+                "robot_status": {
+                    "face_expression": "happy",
+                    "status_label": f"Arrivé : {dest_label}",
+                },
+            }
+            self.broadcast_threadsafe("server/instruction", arrived_instruction)
+            self.broadcast_threadsafe(
+                "voice/tts/request",
+                {"text": speech, "priority": "normal", "screen": "mission"},
+            )
+            return
+
         self.broadcast_threadsafe(
             "robot/mission/status",
             {"navigation_status": nav_status},
         )
 
-        if nav_status == "MISSION_TIMEOUT":
+        if nav_status == "OBSTACLE_WAIT":
+            self.broadcast_threadsafe(
+                "server/instruction",
+                {
+                    "origin": "server",
+                    "instruction_ui": {"screen": "mission", "require_confirmation": False},
+                    "robot_status": {
+                        "face_expression": "neutral",
+                        "status_label": "Obstacle détecté — en attente",
+                    },
+                },
+            )
+        elif nav_status == "EXIT_BLOCKED":
+            blocked_speech = "La sortie du couloir est bloquée, merci de dégager le passage."
+            self.broadcast_threadsafe(
+                "server/instruction",
+                {
+                    "origin": "server",
+                    "text_to_speak": blocked_speech,
+                    "speech_priority": "high",
+                    "instruction_ui": {"screen": "mission", "require_confirmation": False},
+                    "robot_status": {
+                        "face_expression": "speaking",
+                        "status_label": "Sortie bloquée — passage encombré",
+                    },
+                },
+            )
+            self.broadcast_threadsafe(
+                "voice/tts/request",
+                {"text": blocked_speech, "priority": "high", "screen": "mission"},
+            )
+        elif nav_status == "MISSION_TIMEOUT":
             timeout_instruction = {
                 "origin": "server",
                 "text_to_speak": "La mission a expiré. Retour en veille.",
@@ -1573,6 +1665,9 @@ class HMIWebSocketBridgeNode(ConsultationVoiceMixin, Node):
             })
             sensors = self._esp32_diagnostics.get("sensors", {})
             fw_mode = self._esp32_diagnostics.get("firmware_diagnostics", "unknown")
+            navigation = self._esp32_diagnostics.get("navigation", {
+                "place": None, "state": "unknown"
+            })
         else:
             esp32_info = {
                 "status": "offline",
@@ -1588,6 +1683,7 @@ class HMIWebSocketBridgeNode(ConsultationVoiceMixin, Node):
                 "motors": {"status": "offline", "mode": "OFFLINE", "detail": "ESP32 hors ligne"},
             }
             fw_mode = "offline"
+            navigation = {"place": None, "state": "offline"}
 
         expected_nodes = [
             "esp32_interface",
@@ -1633,6 +1729,7 @@ class HMIWebSocketBridgeNode(ConsultationVoiceMixin, Node):
             "ts": round(time.time(), 2),
             "firmware_diagnostics": fw_mode,
             "esp32": esp32_info,
+            "navigation": navigation,
             "sensors": sensors,
             "ros_nodes": {
                 "status": nodes_status,

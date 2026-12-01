@@ -120,6 +120,28 @@ void main() {
     expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
     expect(find.textContaining("Pharmacie"), findsOneWidget);
 
+    // 4b. Mission arrivée (ARRIVED -> affiche Terminer sans ARRÊT DU ROBOT ni onStopRobot)
+    bool stopCalled = false;
+    bool finishCalled = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MissionScreen(
+          destinationLabel: "Radiologie",
+          missionState: "ARRIVED",
+          onStopRobot: () => stopCalled = true,
+          onFinish: () => finishCalled = true,
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text("Vous êtes arrivé : Radiologie"), findsOneWidget);
+    expect(find.text("Terminer"), findsOneWidget);
+    expect(find.text("ARRÊT DU ROBOT"), findsNothing);
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pump();
+    expect(stopCalled, isFalse);
+    expect(finishCalled, isTrue);
+
     // 5. Information + filtre pilule + flèche retour
     await tester.pumpWidget(
       MaterialApp(

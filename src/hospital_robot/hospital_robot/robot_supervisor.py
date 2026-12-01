@@ -7,6 +7,21 @@ from std_msgs.msg import String
 
 OBSTACLE_STATE_TIMEOUT_S = 0.5
 SUPERVISOR_WATCHDOG_INTERVAL_S = 0.1
+VALID_GOTO_DESTINATIONS = {
+    'RECEPTION',
+    'PHARMACY',
+    'LABORATORY',
+    'RADIOLOGY',
+}
+
+
+def is_valid_supervisor_command(command: str) -> bool:
+    if command in {'FORWARD', 'BACKWARD', 'LEFT', 'RIGHT', 'STOP', 'NAVSTOP', 'WHERE'}:
+        return True
+    if command.startswith(('GOTO,', 'SETPOS,')):
+        _, dest = command.split(',', 1)
+        return dest.strip() in VALID_GOTO_DESTINATIONS
+    return False
 
 
 class RobotSupervisor(Node):
@@ -64,15 +79,7 @@ class RobotSupervisor(Node):
 
         command = message.data.strip().upper()
 
-        allowed_commands = [
-            'FORWARD',
-            'BACKWARD',
-            'LEFT',
-            'RIGHT',
-            'STOP'
-        ]
-
-        if command not in allowed_commands:
+        if not is_valid_supervisor_command(command):
 
             self.get_logger().warning(
                 f'Invalid command rejected: {command}'
@@ -80,9 +87,14 @@ class RobotSupervisor(Node):
 
             return
 
-        # Aucun mouvement sans état d'obstacle récent.
+        if command == 'WHERE' or command.startswith('SETPOS,'):
+            self.send_motor_command(command)
+            self.get_logger().info(f'Navigation query/sync accepted: {command}')
+            return
+
+        # Aucun mouvement sans état d'obstacle récent (STOP/NAVSTOP toujours autorisés).
         if (
-            command != 'STOP'
+            command not in ('STOP', 'NAVSTOP')
             and not self.obstacle_state_is_fresh()
         ):
             self.get_logger().warning(
@@ -104,12 +116,11 @@ class RobotSupervisor(Node):
             self.send_stop()
             return
 
-        self.current_command = command
-
-        if command == 'STOP':
+        if command in ('STOP', 'NAVSTOP'):
+            self.current_command = 'STOP'
             self.current_state = 'IDLE'
-
         else:
+            self.current_command = command
             self.current_state = 'NAVIGATING'
 
         self.send_motor_command(command)

@@ -62,7 +62,7 @@ progress{width:100%;height:8px}
 <body>
 <div class="wrap">
 <h1>HIAR - Simulateur de navigation par couloirs</h1>
-<p class="sub">Robot ESP32 (L298N, HC-SR04, 2 IR analogiques, DS18B20, MAX30102). La logique du firmware <code>HIAR_ESP32_integration_vitals.ino</code> est portée telle quelle (garde ultrason, comptage d'ouvertures, entrée et sortie de couloir, signes vitaux). Seule la physique (piste, moteurs, capteurs) est simulée.</p>
+<p class="sub">Robot ESP32 (L298N, 3 capteurs à ultrasons HC-SR04 : avant, gauche, droite, DS18B20, MAX30102). La logique du firmware <code>HIAR_ESP32_3US_vitals.ino</code> est portée telle quelle (garde ultrason, comptage d'ouvertures, entrée et sortie de couloir, signes vitaux). Seule la physique (piste, moteurs, capteurs) est simulée.</p>
 
 <section class="card" id="stage">
   <div class="bar">
@@ -87,8 +87,8 @@ progress{width:100%;height:8px}
   <div class="cwrap"><canvas id="map"></canvas></div>
   <div class="legend">
     <span><i style="background:#2a6fdb"></i>Robot (avant = pointe)</span>
-    <span><i style="background:#1a8a5a"></i>IR libre (1)</span>
-    <span><i style="background:#c0392b"></i>IR mur (0)</span>
+    <span><i style="background:#1a8a5a"></i>US latéral : ouverture</span>
+    <span><i style="background:#c0392b"></i>US latéral : mur</span>
     <span><i style="background:#2a6fdb;opacity:.35"></i>Cône ultrason</span>
     <span><i style="background:#e08a1e"></i>Obstacle</span>
     <span>Flèches du clavier : F / B / L / R, espace : STOP</span>
@@ -127,15 +127,14 @@ progress{width:100%;height:8px}
 <section class="card">
   <h2>Oscilloscope des capteurs (15 s)</h2>
   <canvas id="scope" height="230"></canvas>
-  <p class="note">Haut : ultrason filtré (cm) et seuil d'arrêt. Milieu : IR gauche (bleu) et IR droit (orange), seuils en pointillé. Bas : état de navigation. Traits verticaux : événements série.</p>
+  <p class="note">Haut : ultrason filtré (cm) et seuil d'arrêt. Milieu : ultrason gauche (bleu) et droit (orange) en cm, seuil d'ouverture en pointillé. Bas : état de navigation. Traits verticaux : événements série.</p>
 </section>
 
 <section class="card">
   <h2>Moniteur série</h2>
   <div class="row" style="margin-bottom:6px">
     <label><input type="checkbox" id="fDist">DIST</label>
-    <label><input type="checkbox" id="fIr">IR</label>
-    <label><input type="checkbox" id="fRaw">IR_RAW</label>
+    <label><input type="checkbox" id="fSide">DIST_L / DIST_R</label>
     <button id="bClr" class="sm">Effacer</button>
     <button id="bDl" class="sm">Télécharger le journal</button>
   </div>
@@ -178,8 +177,9 @@ progress{width:100%;height:8px}
   <h2>Ce que le simulateur modélise</h2>
   <details open><summary>Hypothèses et limites</summary>
   <ul style="margin:6px 0 0 18px;padding:0;font-size:13px">
-    <li>Firmware : boucle exécutée toutes les 10 ms simulées ; ultrason déclenché toutes les 60 ms, médiane de 3 mesures, péremption à 200 ms ; machine à états de navigation identique au .ino.</li>
-    <li>IR analogique : valeur ADC proportionnelle à la distance du mur (0 à 80 cm sur 0 à 4095), 1 = libre au-dessus du seuil. Le vrai capteur dépend de la surface et de la lumière : mesurez-le avec IR_RAW.</li>
+    <li>Firmware : boucle exécutée toutes les 10 ms simulées ; les 3 ultrasons sont tirés un par un, en tournante avant-gauche-avant-droite, un tir toutes les 30 ms (avant toutes les 60 ms, côtés toutes les 120 ms, pour éviter que les échos se mélangent) ; médiane de 3 mesures sur l'avant, péremption à 200 ms ; machine à états de navigation identique au .ino.</li>
+    <li>Ultrasons latéraux : une ouverture est détectée quand la distance latérale dépasse SIDE_OPEN_CM (mur du couloir à environ 17 cm, fond d'un couloir latéral à environ 87 cm). Une mesure absente ou trop vieille est ignorée, jamais prise pour une ouverture. Cône de ±8°, ce qui retarde un peu la détection en bord d'ouverture.</li>
+    <li>Recentrage : dans le couloir principal et dans un couloir latéral, le firmware compare les distances gauche et droite. Si l'écart (corrigé de sa tendance) dépasse CENTER_DEADBAND_CM, une roue ralentit pendant CENTER_PULSE_MS (roue lente à 40 % ici, hypothèse). Désactivé près d'une ouverture (somme gauche + droite trop grande).</li>
     <li>Moteurs : vitesse et rotation proportionnelles au pourcentage PWM, avec une zone morte en dessous de laquelle le robot ne bouge pas. Les valeurs par défaut (40 cm/s et 200 °/s à 100 %) sont une hypothèse.</li>
     <li>Collisions : le robot (16 x 20 cm) est bloqué par les murs et les obstacles, le firmware n'en est pas informé. Chaque choc est compté.</li>
     <li>Piste : couloir principal de 50 cm, trois couloirs de 30 cm sur 70 cm de profondeur, à gauche, centres à 60, 140 et 220 cm de l'accueil.</li>
@@ -210,11 +210,11 @@ const DT=10;
 
 const DEFAULTS={
   MOTOR_SPEED_PERCENT:50,OBSTACLE_STOP_CM:25,EXIT_STOP_CM:12,EXIT_DONE_CM:15,
-  TURN_180_MS:1800,TURN_90_MS:900,ALIGN_MS:650,OPENING_CONFIRM_MS:300,WALL_CONFIRM_MS:300,
-  IR_LEFT_THRESHOLD:1200,IR_RIGHT_THRESHOLD:1200,MAX_MOVE_DURATION:2000,GUARD_INTERVAL:60,
-  MAX_DISTANCE_AGE_MS:200,NAV_MAX_MS:90000,NAV_RETRY_MS:200,
-  V100:40,W100:200,DEADZONE:20,IR_OFFSET:4,DRIFT:0,TURN_SLIP:0,
-  US_SIGMA:0.3,US_DROP:0,IR_NOISE:40,IR_SPIKE:0,
+  TURN_180_MS:1800,TURN_90_MS:900,ALIGN_MS:610,OPENING_CONFIRM_MS:120,WALL_CONFIRM_MS:120,
+  SIDE_OPEN_CM:40,SIDE_MAX_AGE_MS:450,MAX_MOVE_DURATION:2000,GUARD_INTERVAL:30,
+  MAX_DISTANCE_AGE_MS:200,NAV_MAX_MS:90000,NAV_RETRY_MS:200,EXIT_MAX_MS:15000,CENTER_ON:1,CENTER_DEADBAND_CM:5,CENTER_DEADBAND_MAIN_CM:5,CENTER_SUM_MAX_CM:40,CENTER_LOOKAHEAD:0.6,CENTER_PULSE_MS:200,CENTER_SETTLE_MS:100,
+  V100:40,W100:200,DEADZONE:20,SIDE_OFFSET:4,DRIFT:0,TURN_SLIP:0,
+  US_SIGMA:0.3,US_DROP:0,SIDE_SPIKE:0,
   MAIN_W:50,SIDE_W:30,SIDE_D:70
 };
 const INO_VALUES={MOTOR_SPEED_PERCENT:5,ALIGN_MS:100,EXIT_DONE_CM:17};
@@ -272,16 +272,16 @@ function createSim(P,ENV,seed,opt){
   const stats={ok:0,ko:0};
   const lines=[];const marks=[];const hist=[];
   let lineId=0;
-  const dbg={usD:Infinity,irD:[Infinity,Infinity],rays:[]};
+  const dbg={usD:Infinity,sideD:[null,null],rays:[],sideRays:[[],[]]};
   const F={
     t:0,cmdQueue:[],autoMode:false,
     motionMode:0,movementStartTime:0,motionPending:false,pendingMotion:0,pendingSince:0,turnGain:1,
     guardBuffer:[-1,-1,-1],guardBufIdx:0,invalidCount:0,lastGuardTrigger:0,
     lastFilteredDistance:-1,lastRawDistance:-1,lastValidDistanceMs:0,hasValidDistance:false,
-    usState:0,usEchoDurationUs:0,usResultReady:false,usResultValid:false,usEchoStarted:false,usTriggerTimeUs:0,lastUsTriggerUs:-1e9,usPending:null,
-    irRawL:0,irRawR:0,lastIrLeftState:-1,lastIrRightState:-1,lastIrPublish:0,lastIrRawPublish:0,
+    usSensor:0,slot:0,usState:0,usEchoDurationUs:0,usResultReady:false,usResultValid:false,usEchoStarted:false,usTriggerTimeUs:0,lastUsTriggerUs:-1e9,usPending:null,
+    sideL:-1,sideR:-1,sideLMs:-1e9,sideRMs:-1e9,
     navState:0,openState:0,turnNext:0,currentPlace:0,targetPlace:0,facing:1,exitDir:1,insideCorridor:false,
-    openT0:0,navStartMs:0,navTurnStart:0,navLastTry:0,turnDuration:0,alignStart:0,exitStartMs:0,
+    steer:0,steerUntil:0,cT:0,cH:[],openT0:0,alignAccum:0,alignLast:0,navStartMs:0,navTurnStart:0,navLastTry:0,turnDuration:0,alignStart:0,exitStartMs:0,
     vitalsState:0,vitalsSessionStart:0,vitalsTempRequestMs:0,vitalsLastBeatMs:0,vitalsHaveLastBeat:false,
     vitalsBeatCount:0,vitalsRecent:[0,0,0,0],vitalsRecentIdx:0,vitalsRecentCount:0,
     vitalsTempReady:!!ENV.tempConnected,vitalsPulseReady:!!ENV.pulseConnected,
@@ -294,7 +294,7 @@ function createSim(P,ENV,seed,opt){
   /* ---------- sortie série ---------- */
   function out(s){
     if(opt.keep&&!opt.keep(s))return;
-    if(!opt.keep&&!opt.verbose&&/^(DIST|IR_RAW|IR,)/.test(s))return;
+    if(!opt.keep&&!opt.verbose&&/^DIST/.test(s))return;
     lines.push({id:lineId++,t:F.t,s:s});
     if(lines.length>3000)lines.splice(0,1000);
     if(/^(PLACE|ARRIVED|SAFETY|NAV|REJECTED|SIM,CHOC)/.test(s)){marks.push({t:F.t,s:s});if(marks.length>200)marks.splice(0,50)}
@@ -317,39 +317,40 @@ function createSim(P,ENV,seed,opt){
   /* ---------- capteurs physiques ---------- */
   function fwdV(){return[Math.sin(R.h),-Math.cos(R.h)]}
   function rgtV(){return[Math.cos(R.h),Math.sin(R.h)]}
-  function usTrue(){
-    const f=fwdV(),ox=R.x+f[0]*US_FWD,oy=R.y+f[1]*US_FWD;
-    let best=Infinity;dbg.rays=[];
-    const angs=[-6,-3,0,3,6];
+  const SLOTS=[0,1,0,2]; /* 0 avant, 1 gauche, 2 droite */
+  function usTrue(sensor){
+    const f=fwdV(),r=rgtV();
+    let ox,oy,bx,by,angs;
+    if(sensor===0){ox=R.x+f[0]*US_FWD;oy=R.y+f[1]*US_FWD;bx=f[0];by=f[1];angs=[-6,-3,0,3,6]}
+    else{
+      const sd=sensor===1?-1:1;
+      ox=R.x+f[0]*P.SIDE_OFFSET+r[0]*sd*ROBOT_W/2;oy=R.y+f[1]*P.SIDE_OFFSET+r[1]*sd*ROBOT_W/2;
+      bx=r[0]*sd;by=r[1]*sd;angs=[-8,-4,0,4,8];
+    }
+    const a0=Math.atan2(bx,-by);
+    let best=Infinity;const rays=[];
     for(let k=0;k<angs.length;k++){
-      const ang=R.h+angs[k]*Math.PI/180;
+      const ang=a0+angs[k]*Math.PI/180;
       const d=castRay(G,obs,ox,oy,Math.sin(ang),-Math.cos(ang),420,1);
-      dbg.rays.push({ang:ang,d:d,ox:ox,oy:oy});
+      rays.push({ang:ang,d:d,ox:ox,oy:oy});
       if(d<best)best=d;
     }
+    if(sensor===0)dbg.rays=rays;else dbg.sideRays[sensor-1]=rays;
     return best;
   }
-  function irSample(side){
-    const f=fwdV(),r=rgtV();
-    const ox=R.x+f[0]*P.IR_OFFSET+r[0]*side*ROBOT_W/2;
-    const oy=R.y+f[1]*P.IR_OFFSET+r[1]*side*ROBOT_W/2;
-    const d=castRay(G,obs,ox,oy,r[0]*side,r[1]*side,80,1);
-    dbg.irD[side<0?0:1]={d:Math.min(d,80),ox:ox,oy:oy,dx:r[0]*side,dy:r[1]*side};
-    const dist=Math.min(d,80);
-    let raw=4095*dist/80+gauss()*P.IR_NOISE;
-    if(rnd()*100<P.IR_SPIKE){const thr=side<0?P.IR_LEFT_THRESHOLD:P.IR_RIGHT_THRESHOLD;raw=raw>thr?0:4095}
-    return Math.max(0,Math.min(4095,Math.round(raw)));
-  }
 
-  /* ---------- ultrason (ISR simulée) ---------- */
-  function requestUltrasonic(){
+  /* ---------- ultrasons (ISR simulée, un seul tir à la fois) ---------- */
+  function requestUltrasonic(sensor){
     if(F.usState!==0)return false;
     const now=micros();
-    if(now-F.lastUsTriggerUs<60000)return false;
+    if(now-F.lastUsTriggerUs<P.GUARD_INTERVAL*1000)return false;
     F.lastUsTriggerUs=now;
+    F.usSensor=sensor;
     F.usResultReady=false;F.usResultValid=false;F.usEchoStarted=false;
     F.usTriggerTimeUs=now;F.usState=1;
-    let d=usTrue();dbg.usD=d;
+    let d=usTrue(sensor);
+    if(sensor===0)dbg.usD=d;else dbg.sideD[sensor-1]=d;
+    if(sensor!==0&&rnd()*100<P.SIDE_SPIKE)d=(rnd()<0.5)?12:140;
     if(isFinite(d)&&d<=400&&rnd()*100>=P.US_DROP){
       d=Math.max(0,d+gauss()*P.US_SIGMA);
       F.usPending={fallAt:now+500+d*58.3,dur:d*58.3};
@@ -378,6 +379,8 @@ function createSim(P,ENV,seed,opt){
   /* ---------- moteurs ---------- */
   function setMotion(mode){
     const prev=F.motionMode;
+    if(mode!==1)F.steer=0;
+    if(mode!==prev&&(prev===3||prev===4||mode===3||mode===4)){F.sideL=-1;F.sideR=-1}
     F.motionPending=false;F.motionMode=mode;
     if((mode===3||mode===4)&&mode!==prev)F.turnGain=1+gauss()*P.TURN_SLIP/100;
     if(mode!==0&&mode!==prev)F.movementStartTime=millis();
@@ -393,10 +396,22 @@ function createSim(P,ENV,seed,opt){
     return tmp[1];
   }
   function currentStopCm(){return F.navState===5?P.EXIT_STOP_CM:P.OBSTACLE_STOP_CM}
+  function sideState(side){
+    const d=side==='L'?F.sideL:F.sideR,ts=side==='L'?F.sideLMs:F.sideRMs;
+    if(d<0||millis()-ts>P.SIDE_MAX_AGE_MS)return -1;
+    return d>P.SIDE_OPEN_CM?1:0;
+  }
   function updateForwardGuard(){
     let now=millis();
     const d=getUltrasonicDistance();
-    if(d!==null){
+    if(d!==null&&F.usSensor!==0){
+      const isL=F.usSensor===1;
+      if(d<0){if(isL)F.sideL=-1;else F.sideR=-1}
+      else{
+        if(isL){F.sideL=d;F.sideLMs=now}else{F.sideR=d;F.sideRMs=now}
+        out((isL?'DIST_L,':'DIST_R,')+d.toFixed(1));
+      }
+    }else if(d!==null){
       if(d<0){
         F.invalidCount++;F.hasValidDistance=false;F.lastRawDistance=-1;F.lastFilteredDistance=-1;
         F.guardBuffer=[-1,-1,-1];F.guardBufIdx=0;
@@ -419,19 +434,9 @@ function createSim(P,ENV,seed,opt){
       if(F.motionMode===1){setMotion(0);out('SAFETY,SENSOR_STALE')}
     }
     if(now-F.lastGuardTrigger<P.GUARD_INTERVAL)return;
-    if(requestUltrasonic())F.lastGuardTrigger=now;
+    if(requestUltrasonic(SLOTS[F.slot])){F.lastGuardTrigger=now;F.slot=(F.slot+1)%4}
   }
-  function readIrState(side){return side==='L'?(F.irRawL>P.IR_LEFT_THRESHOLD?1:0):(F.irRawR>P.IR_RIGHT_THRESHOLD?1:0)}
-  function publishIrStates(){
-    const now=millis();
-    const leftState=F.irRawL>P.IR_LEFT_THRESHOLD?1:0,rightState=F.irRawR>P.IR_RIGHT_THRESHOLD?1:0;
-    if(now-F.lastIrRawPublish>=250){out('IR_RAW,LEFT,'+F.irRawL);out('IR_RAW,RIGHT,'+F.irRawR);F.lastIrRawPublish=now}
-    const periodic=(now-F.lastIrPublish>=100);
-    if(leftState!==F.lastIrLeftState||periodic){out('IR,LEFT,'+leftState);F.lastIrLeftState=leftState}
-    if(rightState!==F.lastIrRightState||periodic){out('IR,RIGHT,'+rightState);F.lastIrRightState=rightState}
-    if(periodic)F.lastIrPublish=now;
-  }
-  function vitalsIsBusy(){return F.vitalsState===1||F.vitalsState===2}
+    function vitalsIsBusy(){return F.vitalsState===1||F.vitalsState===2}
   function forwardSafetyClear(){
     return F.hasValidDistance&&millis()-F.lastValidDistanceMs<=P.MAX_DISTANCE_AGE_MS&&
       F.lastRawDistance>=currentStopCm()&&F.lastFilteredDistance>=currentStopCm();
@@ -460,7 +465,7 @@ function createSim(P,ENV,seed,opt){
       return;
     }
     const frontClear=F.lastRawDistance>=P.OBSTACLE_STOP_CM&&F.lastFilteredDistance>=P.OBSTACLE_STOP_CM;
-    const irLeft=readIrState('L'),irRight=readIrState('R');
+    const irLeft=sideState('L')===1?1:0,irRight=sideState('R')===1?1:0;
     if(frontClear){
       if(F.motionMode!==1){requestMotion(1);out('AUTO,FORWARD')}
     }else{
@@ -481,6 +486,29 @@ function createSim(P,ENV,seed,opt){
       case 3:if(clear){F.openState=2}else if(now-F.openT0>=P.WALL_CONFIRM_MS){F.openState=0}break;
     }
     return false;
+  }
+  /* recentrage : compare distance gauche et droite, corrige par petites impulsions */
+  function updateCentering(){
+    const now=millis();
+    if(F.steer&&(now>=F.steerUntil||F.motionMode!==1))F.steer=0;
+    if(!P.CENTER_ON||F.motionMode!==1||(F.navState!==2&&F.navState!==4)){F.cT=0;F.cH=[];return}
+    if(sideState('L')!==0||sideState('R')!==0){F.cT=0;F.cH=[];return}
+    if(F.sideLMs<=F.cT||F.sideRMs<=F.cT)return;
+    const t=Math.max(F.sideLMs,F.sideRMs);
+    F.cT=t;
+    /* L+R doit valoir la largeur libre du couloir : sinon un bord d'ouverture fausse la mesure */
+    if(F.sideL+F.sideR>P.CENTER_SUM_MAX_CM){F.cH=[];return}
+    const err=F.sideL-F.sideR;
+    F.cH.push([t,err]);if(F.cH.length>6)F.cH.shift();
+    const n=F.cH.length;
+    let derr=0;
+    if(n>=3){const dt=(F.cH[n-1][0]-F.cH[0][0])/1000;if(dt>=0.25)derr=(F.cH[n-1][1]-F.cH[0][1])/dt}
+    const db=(F.navState===4)?P.CENTER_DEADBAND_CM:P.CENTER_DEADBAND_MAIN_CM;
+    if(n<3&&Math.abs(err)<=2*db)return;
+    const ep=err+derr*P.CENTER_LOOKAHEAD;
+    if(Math.abs(ep)>db&&now>=F.steerUntil+P.CENTER_SETTLE_MS){
+      F.steer=ep>0?-1:1;F.steerUntil=now+P.CENTER_PULSE_MS;F.cH=[];
+    }
   }
   function navStop(reason){setMotion(0);F.navState=0;out('NAV,'+reason)}
   function navArrived(){setMotion(0);F.navState=0;out('ARRIVED,'+PLACE_NAMES[F.currentPlace])}
@@ -514,7 +542,10 @@ function createSim(P,ENV,seed,opt){
       return;
     }
     if(F.navState===3){
-      if(now-F.alignStart>=P.ALIGN_MS){setMotion(0);startTurn(F.facing===1?3:4,P.TURN_90_MS,1)}
+      const adt=now-F.alignLast;F.alignLast=now;
+      if(F.motionMode===1)F.alignAccum+=adt;
+      if(F.alignAccum>=P.ALIGN_MS){setMotion(0);startTurn(F.facing===1?3:4,P.TURN_90_MS,1);return}
+      if(F.motionMode!==1&&!F.motionPending&&now-F.navLastTry>=P.NAV_RETRY_MS){F.navLastTry=now;requestMotion(1)}
       return;
     }
     if(F.navState===4){
@@ -530,18 +561,21 @@ function createSim(P,ENV,seed,opt){
       if(!F.exitStartMs){
         if(F.motionMode!==1&&!F.motionPending&&now-F.navLastTry>=P.NAV_RETRY_MS){F.navLastTry=now;requestMotion(1)}
         if(F.motionMode===1)F.exitStartMs=now;
-      }else if(F.motionMode!==1){navStop('EXIT_BLOCKED')}
+      }else if(F.motionMode!==1){
+        if(now-F.exitStartMs>P.EXIT_MAX_MS)navStop('EXIT_BLOCKED');
+        else if(!F.motionPending&&now-F.navLastTry>=P.NAV_RETRY_MS){F.navLastTry=now;requestMotion(1)}
+      }
       return;
     }
     const endWall=F.hasValidDistance&&F.lastFilteredDistance>=0&&F.lastFilteredDistance<P.OBSTACLE_STOP_CM;
     if(F.targetPlace===0&&F.facing===-1&&endWall){F.currentPlace=0;navArrived();return}
     if(F.motionMode!==1&&!F.motionPending&&now-F.navLastTry>=P.NAV_RETRY_MS){F.navLastTry=now;requestMotion(1)}
-    const clear=(readIrState(F.facing===1?'L':'R')===1);
-    if(F.motionMode===1&&openingEvent(clear)){
+    const ss=sideState(F.facing===1?'L':'R');
+    if(F.motionMode===1&&ss>=0&&openingEvent(ss===1)){
       const np=F.currentPlace+F.facing;
       if(np>=1&&np<4){
         F.currentPlace=np;out('PLACE,'+PLACE_NAMES[np]);
-        if(F.currentPlace===F.targetPlace){F.alignStart=now;F.navState=3}
+        if(F.currentPlace===F.targetPlace){F.alignAccum=now-F.openT0;F.alignLast=now;F.navState=3}
       }
     }
   }
@@ -663,7 +697,7 @@ function createSim(P,ENV,seed,opt){
     const pct=P.MOTOR_SPEED_PERCENT,act=pct>=P.DEADZONE;
     const lin=act?P.V100*pct/100:0,ang=act?P.W100*pct/100:0;
     let v=0,w=0;
-    switch(F.motionMode){case 1:v=lin;break;case 2:v=-lin;break;case 3:w=-ang*F.turnGain;break;case 4:w=ang*F.turnGain;break}
+    switch(F.motionMode){case 1:v=lin*(F.steer?0.7:1);w=F.steer*0.3*ang;break;case 2:v=-lin;break;case 3:w=-ang*F.turnGain;break;case 4:w=ang*F.turnGain;break}
     if(!v&&!w)return;
     const dh=(w+(v>0?P.DRIFT:v<0?-P.DRIFT:0))*Math.PI/180*dtS;
     const nh=R.h+dh;
@@ -679,18 +713,17 @@ function createSim(P,ENV,seed,opt){
 
   /* ---------- boucle ---------- */
   function loop(){
-    readSerial();updateUltrasonic();updateForwardGuard();updatePendingMotion();updateNavigation();
-    decideAutonomousMotion();checkMoveTimeout();publishIrStates();vitalsUpdate();
+    readSerial();updateUltrasonic();updateForwardGuard();updatePendingMotion();updateNavigation();updateCentering();
+    decideAutonomousMotion();checkMoveTimeout();vitalsUpdate();
   }
   function step(){
     F.t+=DT;
-    F.irRawL=irSample(-1);F.irRawR=irSample(1);
     usISR();pulseGen();
     loop();
     physics(DT/1000);
     if(F.t-F.lastHist>=50){
       F.lastHist=F.t;
-      hist.push({t:F.t,us:F.hasValidDistance?F.lastFilteredDistance:null,l:F.irRawL,r:F.irRawR,nav:F.navState,m:F.motionMode});
+      hist.push({t:F.t,us:F.hasValidDistance?F.lastFilteredDistance:null,l:sideState('L')>=0?F.sideL:null,r:sideState('R')>=0?F.sideR:null,nav:F.navState,m:F.motionMode});
       if(hist.length>900)hist.splice(0,100);
     }
   }
@@ -732,9 +765,10 @@ function idealValues(P){
   const v=act?P.V100*P.MOTOR_SPEED_PERCENT/100:0;
   const w=act?P.W100*P.MOTOR_SPEED_PERCENT/100:0;
   const gap=P.MAIN_W/2-ROBOT_W/2;
-  const far=Math.min(80,gap+P.SIDE_D);
-  const dthr=gap+0.45*(far-gap);
-  const alignCm=P.SIDE_W/2-(v*P.OPENING_CONFIRM_MS/1000-P.IR_OFFSET);
+  const per=4*P.GUARD_INTERVAL;
+  const lat=per/2;
+  const coneLag=P.SIDE_OPEN_CM*Math.tan(8*Math.PI/180);
+  const alignCm=P.SIDE_W/2-(v*lat/1000+coneLag-P.SIDE_OFFSET);
   return{
     v:v,w:w,
     t180:w?Math.round(180/w*1000/10)*10:null,
@@ -743,10 +777,11 @@ function idealValues(P){
     alignCm:alignCm,
     alignTol:v?Math.round((P.SIDE_W-ROBOT_W)/2/v*1000):null,
     exitDone:Math.round(P.MAIN_W/2-US_FWD),
-    ir:Math.round(4095*dthr/80/10)*10,
+    sideOpen:Math.round((P.MAIN_W-ROBOT_W+8)/5)*5,
     gap:gap,
-    irWall:Math.round(4095*gap/80),
-    irOpen:Math.round(4095*far/80)
+    maxWall:P.MAIN_W-ROBOT_W,
+    far:gap+P.SIDE_D,
+    lat:lat
   };
 }
 </script>
@@ -759,12 +794,11 @@ function idealValues(P){
 const $=function(id){return document.getElementById(id)};
 let P=Object.assign({},DEFAULTS);
 const ENV={finger:true,bpm:72,temp:36.7,tempConnected:true,pulseConnected:true};
-const filt={dist:false,ir:false,raw:false};
+const filt={dist:false,side:false};
 let sim=null,running=true,speed=1,simAcc=0,seedCounter=1;
 function keepLine(s){
+  if(/^DIST_[LR]/.test(s))return filt.side;
   if(/^DIST/.test(s))return filt.dist;
-  if(/^IR_RAW/.test(s))return filt.raw;
-  if(/^IR,/.test(s))return filt.ir;
   return true;
 }
 function doReset(){
@@ -785,21 +819,23 @@ const PDEF=[
   ['ALIGN_MS','ALIGN_MS',0,1500,10,'ms'],
   ['OPENING_CONFIRM_MS','OPENING_CONFIRM_MS',50,1000,10,'ms'],
   ['WALL_CONFIRM_MS','WALL_CONFIRM_MS',50,1000,10,'ms'],
-  ['IR_LEFT_THRESHOLD','IR_LEFT_THRESHOLD',200,3800,10,'ADC'],
-  ['IR_RIGHT_THRESHOLD','IR_RIGHT_THRESHOLD',200,3800,10,'ADC'],
+  ['SIDE_OPEN_CM','SIDE_OPEN_CM',10,120,1,'cm'],
+  ['GUARD_INTERVAL','GUARD_INTERVAL (un tir tous les)',20,100,5,'ms'],
+  ['CENTER_ON','CENTER_ON (recentrage, 1 = oui)',0,1,1,''],
+  ['CENTER_DEADBAND_CM','CENTER_DEADBAND_CM (écart gauche-droite toléré)',2,15,1,'cm'],
+  ['CENTER_PULSE_MS','CENTER_PULSE_MS (impulsion de correction)',50,400,10,'ms'],
   ['MAX_MOVE_DURATION','MAX_MOVE_DURATION',500,5000,100,'ms']]},
  {g:'Robot réel (hypothèses à mesurer)',open:false,items:[
   ['V100','Vitesse à 100 %',10,100,1,'cm/s'],
   ['W100','Rotation à 100 %',60,400,5,'°/s'],
   ['DEADZONE','Zone morte des moteurs',0,60,1,'%'],
-  ['IR_OFFSET','Position des IR devant le centre',-8,10,1,'cm'],
+  ['SIDE_OFFSET','Position des US latéraux devant le centre',-8,10,1,'cm'],
   ['DRIFT','Dérive en ligne droite',-5,5,0.1,'°/s'],
   ['TURN_SLIP','Dispersion des rotations',0,20,1,'%']]},
  {g:'Bruit des capteurs',open:false,items:[
   ['US_SIGMA','Bruit ultrason (écart-type)',0,3,0.1,'cm'],
   ['US_DROP','Mesures ultrason perdues',0,30,1,'%'],
-  ['IR_NOISE','Bruit IR (écart-type)',0,500,10,'ADC'],
-  ['IR_SPIKE','Parasites IR (par lecture)',0,5,0.1,'%']]},
+  ['SIDE_SPIKE','Mesures latérales aberrantes',0,10,0.5,'%']]},
  {g:'Piste (relance la simulation)',open:false,items:[
   ['MAIN_W','Largeur du couloir principal',40,90,1,'cm',true],
   ['SIDE_W','Largeur des couloirs latéraux',20,50,1,'cm',true],
@@ -841,20 +877,21 @@ function refreshCal(){
   row('TURN_90_MS',P.TURN_90_MS,I.t90,20);
   row('ALIGN_MS',P.ALIGN_MS,I.align,I.alignTol?Math.min(I.alignTol,150):50);
   row('EXIT_DONE_CM',P.EXIT_DONE_CM,I.exitDone,2);
-  row('Seuil IR (gauche)',P.IR_LEFT_THRESHOLD,I.ir,500);
+  row('SIDE_OPEN_CM',P.SIDE_OPEN_CM,I.sideOpen,10);
   h+='</table>';
   const w=[];
   if(I.v===0)w.push('Les moteurs sont sous la zone morte ('+P.DEADZONE+' %) : le robot ne bouge pas. Augmentez MOTOR_SPEED_PERCENT.');
   if(I.alignTol!==null)w.push('ALIGN_MS : le robot doit être centré dans l\'ouverture à ±'+((P.SIDE_W-ROBOT_W)/2)+' cm près, soit une tolérance de ±'+I.alignTol+' ms à cette vitesse.');
   if(Math.hypot(ROBOT_W/2,ROBOT_L/2)>=P.SIDE_W/2)w.push('Le robot ne peut pas pivoter sur place dans un couloir latéral de '+P.SIDE_W+' cm (rayon de rotation '+Math.hypot(ROBOT_W/2,ROBOT_L/2).toFixed(1)+' cm).');
-  if(I.irWall>=P.IR_LEFT_THRESHOLD)w.push('Le mur du couloir principal ('+I.gap+' cm) donne ADC ≈ '+I.irWall+', au-dessus du seuil '+P.IR_LEFT_THRESHOLD+' : l\'IR verrait « libre » partout.');
-  h+='<div class="note">IR attendus : mur à '+I.gap+' cm ≈ ADC '+I.irWall+' ; ouverture ≈ ADC '+I.irOpen+'. Seuil conseillé : milieu pondéré ≈ '+I.ir+'.</div>';
+  if(P.SIDE_OPEN_CM<=I.maxWall)w.push('SIDE_OPEN_CM ('+P.SIDE_OPEN_CM+' cm) est inférieur à la distance maximale au mur du couloir principal ('+I.maxWall+' cm, robot collé à l\'autre mur) : une ouverture serait vue partout.');
+  if(P.SIDE_OPEN_CM>=I.far)w.push('SIDE_OPEN_CM ('+P.SIDE_OPEN_CM+' cm) dépasse la distance du fond d\'un couloir latéral ('+Math.round(I.far)+' cm) : aucune ouverture ne serait détectée.');
+  h+='<div class="note">Distances latérales attendues : mur à '+I.gap+' cm (jusqu\'à '+I.maxWall+' cm si le robot dérive), ouverture ≈ '+Math.round(I.far)+' cm. Le chrono ALIGN_MS part de la première mesure « ouverture » (délai moyen estimé : '+Math.round(I.lat)+' ms après le bord).</div>';
   w.forEach(function(t){h+='<div class="warnbox">'+t+'</div>'});
   h+='<div class="row"><button id="applyCal" class="sm">Appliquer les valeurs conseillées</button></div>';
   b.innerHTML=h;
   $('applyCal').onclick=function(){
     const o={};if(I.t180)o.TURN_180_MS=I.t180;if(I.t90)o.TURN_90_MS=I.t90;if(I.align!==null)o.ALIGN_MS=I.align;
-    o.EXIT_DONE_CM=I.exitDone;o.IR_LEFT_THRESHOLD=I.ir;o.IR_RIGHT_THRESHOLD=I.ir;setParams(o,false);
+    o.EXIT_DONE_CM=I.exitDone;o.SIDE_OPEN_CM=I.sideOpen;setParams(o,false);
   };
 }
 
@@ -937,11 +974,15 @@ function drawMap(){
       ctx.beginPath();ctx.moveTo(rc.ox,rc.oy);ctx.lineTo(rc.ox+Math.sin(rc.ang)*dc,rc.oy-Math.cos(rc.ang)*dc);ctx.stroke();ctx.setLineDash([]);
     }
     [0,1].forEach(function(i){
-      const q=sim.dbg.irD[i];if(!q)return;
-      const state=(i===0?F.irRawL>P.IR_LEFT_THRESHOLD:F.irRawR>P.IR_RIGHT_THRESHOLD);
-      ctx.strokeStyle=state?C.ok:C.bad;ctx.lineWidth=1.6;
-      ctx.beginPath();ctx.moveTo(q.ox,q.oy);ctx.lineTo(q.ox+q.dx*q.d,q.oy+q.dy*q.d);ctx.stroke();
-      ctx.fillStyle=state?C.ok:C.bad;ctx.beginPath();ctx.arc(q.ox+q.dx*q.d,q.oy+q.dy*q.d,1.4,0,6.3);ctx.fill();
+      const rs=sim.dbg.sideRays[i];if(!rs||rs.length<5)return;
+      const st=(i===0?F.sideL:F.sideR),stt=(i===0?sideStateUI('L'):sideStateUI('R'));
+      const col=stt===1?C.ok:stt===0?C.bad:C.muted;
+      const rc=rs[2],dc=Math.min(isFinite(rc.d)?rc.d:150,150);
+      ctx.globalAlpha=0.16;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(rs[0].ox,rs[0].oy);
+      rs.forEach(function(r){const d=Math.min(isFinite(r.d)?r.d:150,150);ctx.lineTo(r.ox+Math.sin(r.ang)*d,r.oy-Math.cos(r.ang)*d)});
+      ctx.closePath();ctx.fill();ctx.globalAlpha=1;
+      ctx.strokeStyle=col;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(rc.ox,rc.oy);ctx.lineTo(rc.ox+Math.sin(rc.ang)*dc,rc.oy-Math.cos(rc.ang)*dc);ctx.stroke();
+      ctx.fillStyle=col;ctx.beginPath();ctx.arc(rc.ox+Math.sin(rc.ang)*dc,rc.oy-Math.cos(rc.ang)*dc,1.4,0,6.3);ctx.fill();
     });
   }
   ctx.save();ctx.translate(R.x,R.y);ctx.rotate(R.h);
@@ -950,7 +991,7 @@ function drawMap(){
   ctx.fillStyle='#16407f';ctx.fillRect(-10,-8,2,6);ctx.fillRect(8,-8,2,6);ctx.fillRect(-10,3,2,6);ctx.fillRect(8,3,2,6);
   ctx.fillStyle='#f0b030';ctx.beginPath();ctx.moveTo(-5,-10);ctx.lineTo(5,-10);ctx.lineTo(0,-15);ctx.closePath();ctx.fill();
   ctx.fillStyle='#fff';ctx.fillRect(-1.5,-9.5,3,2.5);
-  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(-8,-P.IR_OFFSET,1.3,0,6.3);ctx.arc(8,-P.IR_OFFSET,1.3,0,6.3);ctx.fill();
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(-8,-P.SIDE_OFFSET,1.6,0,6.3);ctx.arc(8,-P.SIDE_OFFSET,1.6,0,6.3);ctx.fill();
   if(flash||R.colliding){ctx.strokeStyle=C.bad;ctx.lineWidth=1.8;ctx.strokeRect(-9.5,-11.5,19,23)}
   ctx.restore();
   /* étiquettes */
@@ -987,12 +1028,11 @@ function drawScope(){
   g.fillStyle=C.muted;g.textAlign='right';
   const Y1=function(cm){return r1.y1-(Math.min(cm,150)/150)*(r1.y1-r1.y0)};
   [0,50,100,150].forEach(function(v){g.fillText(v,L-3,Y1(v))});
-  const Y2=function(a){return r2.y1-(a/4095)*(r2.y1-r2.y0)};
-  [0,2000,4000].forEach(function(v){g.fillText(v,L-3,Y2(v))});
+  const Y2=function(a){return r2.y1-(Math.min(a,150)/150)*(r2.y1-r2.y0)};
+  [0,50,100,150].forEach(function(v){g.fillText(v,L-3,Y2(v))});
   g.setLineDash([4,3]);
   g.strokeStyle=C.bad;g.beginPath();g.moveTo(L,Y1(P.OBSTACLE_STOP_CM));g.lineTo(Rr,Y1(P.OBSTACLE_STOP_CM));g.stroke();
-  g.strokeStyle='#2a6fdb';g.beginPath();g.moveTo(L,Y2(P.IR_LEFT_THRESHOLD));g.lineTo(Rr,Y2(P.IR_LEFT_THRESHOLD));g.stroke();
-  if(P.IR_RIGHT_THRESHOLD!==P.IR_LEFT_THRESHOLD){g.strokeStyle='#e08a1e';g.beginPath();g.moveTo(L,Y2(P.IR_RIGHT_THRESHOLD));g.lineTo(Rr,Y2(P.IR_RIGHT_THRESHOLD));g.stroke()}
+  g.strokeStyle=C.muted;g.beginPath();g.moveTo(L,Y2(P.SIDE_OPEN_CM));g.lineTo(Rr,Y2(P.SIDE_OPEN_CM));g.stroke();
   g.setLineDash([]);
   const line=function(key,Y,col){
     g.strokeStyle=col;g.lineWidth=1.4;g.beginPath();let on=false;
@@ -1017,7 +1057,7 @@ function drawScope(){
     const col=/SAFETY|CHOC/.test(m.s)?C.bad:/ARRIVED/.test(m.s)?C.ok:/PLACE/.test(m.s)?C.accent:C.warn;
     g.strokeStyle=col;g.globalAlpha=0.7;g.lineWidth=1;g.beginPath();g.moveTo(X(m.t),r1.y0);g.lineTo(X(m.t),r3.y1);g.stroke();g.globalAlpha=1;
   });
-  g.fillStyle=C.muted;g.textAlign='left';g.fillText('US cm',L+4,r1.y0+8);g.fillText('IR ADC',L+4,r2.y0+8);g.fillText('navigation',L+4,r3.y0+12);
+  g.fillStyle=C.muted;g.textAlign='left';g.fillText('US cm',L+4,r1.y0+8);g.fillText('US gauche / droit cm',L+4,r2.y0+8);g.fillText('navigation',L+4,r3.y0+12);
   g.textAlign='right';g.fillText('-15 s',L+28,r3.y1+0);g.fillText('maintenant',Rr,r3.y1+0);
 }
 
@@ -1052,6 +1092,11 @@ function updateConsole(){
 }
 
 /* ---------- état ---------- */
+function sideStateUI(side){
+  const F=sim.F,d=side==='L'?F.sideL:F.sideR,ts=side==='L'?F.sideLMs:F.sideRMs;
+  if(d<0||F.t-ts>P.SIDE_MAX_AGE_MS)return -1;
+  return d>P.SIDE_OPEN_CM?1:0;
+}
 function setKV(el,rows){
   let h='';rows.forEach(function(r){h+='<span>'+r[0]+'</span><span>'+r[1]+'</span>'});
   if(el._h!==h){el.innerHTML=h;el._h=h}
@@ -1059,7 +1104,8 @@ function setKV(el,rows){
 function updateStatus(){
   const F=sim.F,R=sim.R,S=sim.stats;
   const truth=sim.zoneText();
-  const irL=F.irRawL>P.IR_LEFT_THRESHOLD?1:0,irR=F.irRawR>P.IR_RIGHT_THRESHOLD?1:0;
+  const sL=sideStateUI('L'),sR=sideStateUI('R');
+  const sTxt=function(v,st){return v<0||st<0?'pas de mesure valide':v.toFixed(1)+' cm → '+(st?'ouverture':'mur')};
   setKV($('kv'),[
     ['Lieu perçu (firmware)','<b>'+PLACE_NAMES[F.currentPlace]+'</b>'],
     ['Zone réelle',truth],
@@ -1070,8 +1116,8 @@ function updateStatus(){
     ['Prochain virage',F.navState===1?TN_NAMES[F.turnNext]:'-'],
     ['Face à / dans un couloir',(F.facing===1?'vers le fond':'vers l\'accueil')+' / '+(F.insideCorridor?'oui':'non')],
     ['Ultrason brut / filtré',F.hasValidDistance?F.lastRawDistance.toFixed(1)+' / '+F.lastFilteredDistance.toFixed(1)+' cm':'aucune mesure valide'],
-    ['IR gauche',F.irRawL+' → '+irL+(irL?' (libre)':' (mur)')],
-    ['IR droit',F.irRawR+' → '+irR+(irR?' (libre)':' (mur)')],
+    ['Ultrason gauche',sTxt(F.sideL,sL)],
+    ['Ultrason droit',sTxt(F.sideR,sR)],
     ['Position x, y, cap',R.x.toFixed(1)+', '+R.y.toFixed(1)+', '+(((R.h*180/Math.PI)%360+360)%360).toFixed(0)+'°'],
     ['Distance parcourue',(R.dist/100).toFixed(2)+' m'],
     ['Chocs',R.chocs>0?'<span class="badge bad">'+R.chocs+'</span>':'<span class="badge ok">0</span>'],
@@ -1110,8 +1156,7 @@ $('bSudden').addEventListener('click',function(){
 });
 $('bClearObs').addEventListener('click',function(){sim.obs.length=0});
 $('fDist').addEventListener('change',function(){filt.dist=$('fDist').checked});
-$('fIr').addEventListener('change',function(){filt.ir=$('fIr').checked});
-$('fRaw').addEventListener('change',function(){filt.raw=$('fRaw').checked});
+$('fSide').addEventListener('change',function(){filt.side=$('fSide').checked});
 $('bClr').addEventListener('click',function(){sim.lines.length=0;$('console').innerHTML=''});
 $('bDl').addEventListener('click',function(){
   const txt=sim.lines.map(function(l){return(l.t/1000).toFixed(3)+'\t'+l.s}).join('\n');

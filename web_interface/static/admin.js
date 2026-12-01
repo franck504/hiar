@@ -80,6 +80,12 @@
     const rosNodes = (data && data.ros_nodes) || {};
     const llm = (data && data.llm) || {};
     const clock = (data && data.clock) || {};
+    const nav = (data && data.navigation) || {};
+    const espMetaParts = [];
+    if (esp32.port) espMetaParts.push("Port : " + esp32.port);
+    if (nav.place) espMetaParts.push("Lieu : " + nav.place);
+    if (nav.state && nav.state !== "offline") espMetaParts.push("Nav : " + nav.state);
+    const espMeta = espMetaParts.length ? espMetaParts.join(" · ") : null;
 
     const cards = [
       makeDiagCard("🩺", "MAX30102 (Pouls / SpO2)", sensors.max30102?.status, sensors.max30102?.detail || "En attente de mesure", sensors.max30102?.meta),
@@ -87,7 +93,7 @@
       makeDiagCard("📡", "HC-SR04 Centre (Obstacles)", sensors.ultrasonic?.status, sensors.ultrasonic?.detail || "Capteur frontal", sensors.ultrasonic?.meta),
       makeDiagCard("⬅️", "HC-SR04 Gauche (Obstacles)", sensors.ultrasonic_left?.status, sensors.ultrasonic_left?.detail || "Capteur latéral gauche", sensors.ultrasonic_left?.meta),
       makeDiagCard("➡️", "HC-SR04 Droite (Obstacles)", sensors.ultrasonic_right?.status, sensors.ultrasonic_right?.detail || "Capteur latéral droit", sensors.ultrasonic_right?.meta),
-      makeDiagCard("⚡", "ESP32 Châssis & Moteurs", esp32.status, esp32.detail || "Liaison série USB", esp32.port ? "Port : " + esp32.port : null),
+      makeDiagCard("⚡", "ESP32 Châssis & Moteurs", esp32.status, esp32.detail || "Liaison série USB", espMeta),
       makeDiagCard("🧠", "IA Hybride (Gemini + Qwen)", llm.status, llm.detail || "Gemini Cloud + Fallback Edge Qwen 2.5", llm.meta),
       makeDiagCard("🕒", "Horloge du robot", clock.status || "unknown",
         clock.detail || "En attente de la tablette",

@@ -203,11 +203,12 @@ class _HiarAppState extends State<HiarApp> {
     // 5. Statut de mission robot reçu depuis ROS 2 via le hub
     _hub.onMissionStatus = (missionState) {
       if (!mounted) return;
-      // Le Supervisor publie IDLE juste après un STOP : cela confirme l'arrêt, cela ne doit pas
-      // rouvrir la mission à l'écran. L'état « arrêté » ne s'efface que par Reprendre / Terminer.
-      if (_missionState == 'STOPPED' && missionState.toUpperCase() == 'IDLE') return;
+      final upper = missionState.toUpperCase();
+      // Le Supervisor publie IDLE juste après un STOP ou une arrivée : cela ne doit pas
+      // écraser l'état « arrêté » ou « arrivé » affiché à l'écran jusqu'à Reprendre / Terminer.
+      if ((_missionState == 'STOPPED' || _missionState == 'ARRIVED') && upper == 'IDLE') return;
       setState(() {
-        _missionState = missionState;
+        _missionState = upper;
       });
     };
 
@@ -504,6 +505,9 @@ class _HiarAppState extends State<HiarApp> {
         if (fieldDest != null) {
           _selectedDestination = fieldDest;
         }
+        if (fields['mission_state'] != null) {
+          _missionState = fields['mission_state'].toString().toUpperCase();
+        }
       }
 
       if (ui != null && ui['step'] != null) {
@@ -562,9 +566,19 @@ class _HiarAppState extends State<HiarApp> {
       // Règle : Si commande vocale ou confirmation non requise -> AUCUNE POP-UP !
       if (targetScreen != null) {
         if (targetScreen == 'mission') {
-          if (candidateDest != null) {
-            _selectedDestination = candidateDest;
-          }
+          final explicitState = (valueToShow != null && valueToShow['field_id']?.toString() == 'mission_state')
+              ? valueToShow['value']?.toString()
+              : fields?['mission_state']?.toString();
+          setState(() {
+            if (candidateDest != null) {
+              _selectedDestination = candidateDest;
+            }
+            if (explicitState != null && explicitState.isNotEmpty) {
+              _missionState = explicitState.toUpperCase();
+            } else if (ui['action'] != 'stop' && ui['action'] != 'resume') {
+              _missionState = 'RUNNING';
+            }
+          });
           _closeDialogIfOpen();
           _goToScreen('mission');
         } else if (targetScreen == 'orientation') {
@@ -1216,6 +1230,9 @@ class _HiarAppState extends State<HiarApp> {
                 },
                 onFinish: () {
                   _hub.publishAction('mission.dismiss', {});
+                  setState(() {
+                    _missionState = 'RUNNING';
+                  });
                   _goToScreen('home');
                 },
               );

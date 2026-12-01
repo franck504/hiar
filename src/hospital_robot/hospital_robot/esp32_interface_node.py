@@ -46,6 +46,35 @@ def _to_int_or_none(val):
         return None
 
 
+VALID_PLACE_ALIASES = {
+    'RECEPTION': 'RECEPTION',
+    'ACCUEIL': 'RECEPTION',
+    'PHARMACY': 'PHARMACY',
+    'PHARMACIE': 'PHARMACY',
+    'LABORATORY': 'LABORATORY',
+    'LABORATOIRE': 'LABORATORY',
+    'RADIOLOGY': 'RADIOLOGY',
+    'RADIOLOGIE': 'RADIOLOGY',
+}
+
+
+def normalize_esp32_command(command: str):
+    """Valide et normalise une commande destinee a l'ESP32 (mouvement ou couloirs)."""
+    cmd = str(command or '').strip().upper()
+    if cmd in (
+        'FORWARD', 'BACKWARD', 'LEFT', 'RIGHT', 'STOP',
+        'F', 'B', 'L', 'R', 'S',
+        'AUTO_ON', 'AUTO_OFF', 'NAVSTOP', 'WHERE',
+    ):
+        return cmd
+    if cmd.startswith(('GOTO,', 'SETPOS,')):
+        prefix, arg = cmd.split(',', 1)
+        canonical = VALID_PLACE_ALIASES.get(arg.strip())
+        if canonical:
+            return f'{prefix},{canonical}'
+    return None
+
+
 def _to_float_or_none(val):
     try:
         return float(val)
@@ -84,6 +113,8 @@ class ESP32Interface(Node):
         self.us_right_reported_ok = None
         self.motors_ready = None
         self.motor_mode = 'IDLE'
+        self.current_place = None
+        self.nav_state = 'NAV_IDLE'
         self.last_health_at = None
         self.last_poll_at = 0.0
         self.firmware_has_health = False
@@ -328,6 +359,10 @@ class ESP32Interface(Node):
                 'max30102': pulse_info,
                 'motors': motors_info,
             },
+            'navigation': {
+                'place': getattr(self, 'current_place', None),
+                'state': getattr(self, 'nav_state', 'NAV_IDLE'),
+            },
         }
 
     def publish_diagnostics(self):
@@ -385,12 +420,11 @@ class ESP32Interface(Node):
             self.close_serial_connection()
 
     def command_callback(self, message):
-        command = message.data.strip().upper()
+        raw_command = message.data.strip().upper()
+        command = normalize_esp32_command(raw_command)
 
-        allowed_commands = ['FORWARD', 'BACKWARD', 'LEFT', 'RIGHT', 'STOP']
-
-        if command not in allowed_commands:
-            self.get_logger().warning(f'Invalid command rejected: {command}')
+        if command is None:
+            self.get_logger().warning(f'Invalid command rejected: {raw_command}')
             return
 
         if self.serial_connection is None:
@@ -408,6 +442,10 @@ class ESP32Interface(Node):
                 serial_cmd = 'RIGHT'
             elif command == 'RIGHT':
                 serial_cmd = 'LEFT'
+            elif command == 'L':
+                serial_cmd = 'R'
+            elif command == 'R':
+                serial_cmd = 'L'
 
         try:
             self.serial_connection.write(f'{serial_cmd}\n'.encode('utf-8'))
@@ -472,6 +510,14 @@ class ESP32Interface(Node):
         mode = kv.get('mode')
         if mode:
             self.motor_mode = mode
+
+        place = kv.get('place')
+        if place:
+            self.current_place = place.strip().upper()
+
+        nav = kv.get('nav')
+        if nav:
+            self.nav_state = nav.strip().upper()
 
         self.publish_diagnostics()
 
@@ -610,6 +656,23 @@ class ESP32Interface(Node):
                         self.get_logger().warning(
                             f'ESP32 error without active request: {response}'
                         )
+                    continue
+
+                if response.startswith(('PLACE,', 'ARRIVED,', 'NAV,')):
+                    if response.startswith('PLACE,'):
+                        self.current_place = response.split(',', 1)[1].strip().upper()
+                    elif response.startswith('ARRIVED,'):
+                        self.current_place = response.split(',', 1)[1].strip().upper()
+                        self.nav_state = 'ARRIVED'
+                    elif response.startswith('NAV,'):
+                        nav_evt = response.split(',', 1)[1].strip().upper()
+                        self.nav_state = 'NAV_DRIVING' if nav_evt.startswith('GO,') else f'NAV_{nav_evt}'
+
+                    status_message = String()
+                    status_message.data = response
+                    self.status_publisher.publish(status_message)
+                    self.publish_diagnostics()
+                    self.get_logger().info(f'ESP32 nav: {response}')
                     continue
 
                 if response.startswith(('ACK,', 'REJECTED,', 'SAFETY,')):

@@ -39,6 +39,7 @@ CATALOG = {
         "items": {
             "PHARMACY": {"label": "Pharmacie", "icon": "", "available": True},
             "LABORATORY": {"label": "Laboratoire", "icon": "", "available": True},
+            "RADIOLOGY": {"label": "Radiologie", "icon": "", "available": True},
             "RECEPTION": {"label": "Accueil / Réception", "icon": "", "available": True},
         },
     },
